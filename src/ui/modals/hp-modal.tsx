@@ -5,8 +5,8 @@ License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
 Modified 2026-12-26 for PCSheet 0.9.0-beta.5. */
 import { useState } from "react";
-import { createId, modifier, signed } from "../../data";
-import { calculateMaxHp } from "../../rules";
+import { createId, hitDieRolls, modifier, signed } from "../../data";
+import { abilityTotals, calculateMaxHp } from "../../rules";
 import type { CharacterData, HitDiePool } from "../../types";
 import { Icon } from "../icons";
 
@@ -25,7 +25,7 @@ export function HpCalculationModal({
   const [pools, setPools] = useState(() =>
     structuredClone(character.combat.hitDicePools),
   );
-  const con = modifier(character.abilities.con);
+  const con = modifier(abilityTotals(character).scores.con);
   const updatePool = (poolIndex: number, patch: Partial<HitDiePool>) =>
     setPools((current) =>
       current.map((pool, index) => {
@@ -36,21 +36,15 @@ export function HpCalculationModal({
           next.count,
           next.remaining + Math.max(0, next.count - pool.count),
         );
-        next.rolls = Array.from(
-          { length: next.count },
-          (_, rollIndex) =>
-            next.rolls[rollIndex] ??
-            (poolIndex === 0 && rollIndex === 0
-              ? next.die
-              : Math.floor(next.die / 2) + 1),
-        );
-        if (poolIndex === 0) next.rolls[0] = next.die;
+        next.rolls = hitDieRolls(next.die, next.count, poolIndex === 0, next.rolls);
         return next;
       }),
     );
   const previewCharacter = structuredClone(character);
   previewCharacter.combat.hp = hp;
-  previewCharacter.combat.hitDicePools = pools;
+  previewCharacter.combat.hitDicePools = pools.map((pool, index) => ({
+    ...pool, rolls: hitDieRolls(pool.die, pool.count, index === 0, pool.rolls),
+  }));
   const preview = Math.max(1, calculateMaxHp(previewCharacter) + equipmentBonus);
   let globalIndex = 0;
   return (
@@ -128,16 +122,7 @@ export function HpCalculationModal({
               />
               <select
                 value={pool.die}
-                onChange={(event) =>
-                  updatePool(index, {
-                    die: Number(event.target.value),
-                    rolls: pool.rolls.map((roll, rollIndex) =>
-                      index === 0 && rollIndex === 0
-                        ? Number(event.target.value)
-                        : roll,
-                    ),
-                  })
-                }
+                onChange={(event) => updatePool(index, { die: Number(event.target.value) })}
               >
                 {[4, 6, 8, 10, 12].map((die) => (
                   <option value={die} key={die}>
@@ -266,7 +251,7 @@ export function HpCalculationModal({
             className="small-button accent"
             type="button"
             disabled={!pools.length}
-            onClick={() => onSave(hp, pools)}
+            onClick={() => onSave(hp, previewCharacter.combat.hitDicePools)}
           >
             应用计算
           </button>

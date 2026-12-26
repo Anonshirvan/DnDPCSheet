@@ -5,28 +5,52 @@ License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
 Modified 2026-12-26 for PCSheet 0.9.0-beta.7. */
 import type { AbilityKey, CasterLevelMode, CharacterData, ClassResourceData, CounterRuleContext, DerivedStatTarget, DerivedWeaponAttack, EffectiveSubclass, EquipmentDerivedStats, EquipmentEffectDefinition, EquipmentEffectState, InventoryEntry, InventoryWeightSummary, LedgerSummary, RecoveryTrigger, ResourceCounter, ResourceEntry, ResourceFeatureDefinition, RaceResourceData, Ruleset, ScalingValue, SpellcastingFeatureDefinition, SpellSource, SubclassResourceData } from "./types";
-import { modifier, hasPowerfulBuild } from "./data";
-import { weaponKeys } from "./srd/equipment";
-import { evaluateFormula } from "./formula";
+import { modifier } from "./data";
+import { evaluateFormula, type FormulaVariables } from "./formula";
 
 export const armorCategoryDefaults = {
   heavy: { label: "重甲", maxDex: 0 },
   medium: { label: "中甲", maxDex: 2 },
   light: { label: "轻甲", maxDex: 10 },
   unarmored: { label: "无甲", maxDex: 10 },
+  barbarian: { label: "无甲防御（野蛮人）", maxDex: 10, base: 10 },
+  monk: { label: "无甲防御（武僧）", maxDex: 10, base: 10 },
+  mageArmor: { label: "法师护甲", maxDex: 10, base: 13 },
 } as const;
 
-export function armorDexContribution(character: CharacterData) {
-  return armorDexContributionFor(character, character.combat.armorMaxDex);
+// Keep scores on the saved character unmodified so changing or removing a feat is reversible.
+export function abilityTotals(character: CharacterData) {
+  const scores = { ...character.abilities };
+  const cappedFeats = new Set<string>();
+  const level = character.classes.reduce((sum, selection) => sum + selection.level, 0) || 1;
+  for (const feat of character.feats) {
+    if (!feat.abilityIncreases || level < feat.prerequisiteLevel) continue;
+    for (const key of feat.abilityIncreases) {
+      if (!key) continue;
+      if (scores[key] + 1 > 20) cappedFeats.add(feat.id);
+      else scores[key]++;
+    }
+  }
+  return { scores, cappedFeats };
 }
 
-function armorDexContributionFor(character: CharacterData, maxDex: number) {
-  const dexterity = modifier(character.abilities.dex);
-  return maxDex === 0 ? 0 : Math.min(dexterity, maxDex);
+export function armorClassResult(
+  stats: EquipmentDerivedStats,
+  adjustment: CharacterData["combat"]["armorClassAdjustment"],
+  variables: FormulaVariables,
+) {
+  let formulaValue = 0;
+  let error = "";
+  try {
+    formulaValue = evaluateFormula(adjustment.formula, variables);
+  } catch (caught) {
+    error = caught instanceof Error ? caught.message : "公式无效";
+  }
+  return { total: stats.armorClass + adjustment.bonus + formulaValue, formulaValue, error };
 }
 
 export function calculateMaxHp(character: CharacterData) {
-  const constitution = modifier(character.abilities.con);
+  const constitution = modifier(abilityTotals(character).scores.con);
   const bonusPerDie = character.combat.hp.bonusPerDie;
   let dieIndex = 0;
   let total = character.combat.hp.otherBonus;
@@ -107,6 +131,10 @@ function equipmentActivationReason(item: InventoryEntry, requiresAttunement: boo
   return "";
 }
 
+export function wearsArmor(item: InventoryEntry) {
+  return !!item.armorEffect && !equipmentActivationReason(item, item.armorEffect.requiresAttunement);
+}
+
 interface ActiveEquipmentModifier {
   item: InventoryEntry;
   effect: EquipmentEffectDefinition;
@@ -119,7 +147,8 @@ function applyEquipmentModifiers(
   context: CounterRuleContext,
 ) {
   const result = { ...base };
-  for (const { effect } of [...modifiers].sort((left, right) =>
+  const armorModifiers: EquipmentDerivedStats["armorModifiers"] = [];
+  for (const { effect, item } of [...modifiers].sort((left, right) =>
     left.effect.priority - right.effect.priority || left.order - right.order)) {
     const amount = evaluateModifierValue(effect.value, context);
     const current = result[effect.target];
@@ -127,8 +156,10 @@ function applyEquipmentModifiers(
     if (effect.operation === "setBase") result[effect.target] = amount;
     if (effect.operation === "minimum") result[effect.target] = Math.max(current, amount);
     if (effect.operation === "maximum") result[effect.target] = Math.min(current, amount);
+    if (effect.target === "armorClass")
+      armorModifiers.push({ name: item.name, delta: result.armorClass - current });
   }
-  return result;
+  return { ...result, armorModifiers };
 }
 
 export function equipmentDerivedStats(
@@ -155,7 +186,7 @@ export function equipmentDerivedStats(
     right.effect.priority - left.effect.priority
     || right.effect.baseArmorClass - left.effect.baseArmorClass
     || left.order - right.order);
-  const selectedArmor = armorCandidates[0];
+  const selectedArmor = armorCandidates.at(0);
   for (const candidate of armorCandidates) {
     const active = candidate === selectedArmor;
     effectStates.push({
@@ -167,11 +198,6 @@ export function equipmentDerivedStats(
       reason: active ? "生效中" : `未采用（已使用 ${selectedArmor?.item.name || "其它护甲"}）`,
     });
   }
-
-  const armorBase = selectedArmor?.effect.baseArmorClass ?? character.combat.armorClass;
-  const armorCategory = selectedArmor?.effect.armorCategory ?? character.combat.armorCategory;
-  const armorMaxDex = selectedArmor?.effect.maxDex ?? character.combat.armorMaxDex;
-  const armorDexterity = armorDexContributionFor(character, armorMaxDex);
 
   const candidates: ActiveEquipmentModifier[] = [];
   const stackingWinners = new Map<string, ActiveEquipmentModifier>();
@@ -207,8 +233,20 @@ export function equipmentDerivedStats(
     }
   }
 
+  const shieldActive = candidates.some(({ effect }) => effect.target === "armorClass" &&
+    (effect.stackingKey === "shield-ac" || effect.id === "shield-ac"));
+  const method = selectedArmor?.effect.armorCategory ?? character.combat.armorCategory;
+  // A shield suspends the monk's calculation but leaves ordinary unarmored AC and the shield bonus.
+  const armorCategory = method === "monk" && shieldActive ? "unarmored" : method;
+  const preset = armorCategoryDefaults[method];
+  const armorBase = selectedArmor?.effect.baseArmorClass ?? ("base" in preset ? preset.base : character.combat.armorClass);
+  const armorMaxDex = selectedArmor?.effect.maxDex ?? ("base" in preset ? preset.maxDex : character.combat.armorMaxDex);
+  const { scores } = abilityTotals(character);
+  const armorDexterity = armorMaxDex === 0 ? 0 : Math.min(modifier(scores.dex), armorMaxDex);
+  const armorAbilityBonus = armorCategory === "barbarian" ? modifier(scores.con)
+    : armorCategory === "monk" ? modifier(scores.wis) : 0;
   const values = applyEquipmentModifiers({
-    armorClass: armorBase + armorDexterity,
+    armorClass: armorBase + armorDexterity + armorAbilityBonus,
     speed: character.combat.speed,
     proficiencyBonus: context.proficiencyBonus,
     initiative: 0,
@@ -221,6 +259,10 @@ export function equipmentDerivedStats(
     armorCategory,
     armorMaxDex,
     armorDexterity,
+    armorAbilityBonus,
+    armorModifiers: values.armorModifiers,
+    armorSource: selectedArmor?.item.name,
+    shieldActive,
     speed: Math.max(0, values.speed),
     proficiencyBonus: Math.max(0, values.proficiencyBonus),
     initiative: values.initiative,
@@ -250,9 +292,12 @@ export function recoverCounters(
   counters: ResourceCounter[],
   triggers: RecoveryTrigger[],
   context: CounterRuleContext,
+  activeCounters?: ResourceCounter[],
 ) {
   const active = new Set(triggers);
+  const available = activeCounters && new Set(activeCounters.map(counter => counter.id));
   return counters.map((counter) => {
+    if (available && !available.has(counter.id)) return counter;
     const maximum = counterMaximum(counter, context);
     let current = Math.max(0, Math.min(maximum, counter.current));
     for (const recovery of counter.recoveries) {
@@ -336,12 +381,14 @@ export function combinedCasterLevel(sources: SpellSource[]) {
       Math.min(20, Math.floor(source.casterLevel)),
     );
   }
-  // 5.1 pp.30, 35, 57–58. The multiclass divisor applies only when
+  // The multiclass divisor applies only when
   // several Spellcasting classes contribute. Pact Magic has its own slots.
   const contributors = sources.filter(s => s.kind === "spellcasting" &&
     s.casterLevel > 0 && ["full", "half-up", "half-down", "third-down"].includes(s.casterLevelMode));
   if (contributors.length === 1 && levels["half-down"] >= 2)
     return Math.ceil(levels["half-down"] / 2);
+  if (contributors.length === 1 && levels["third-down"] >= 3)
+    return Math.ceil(levels["third-down"] / 3);
   const total = levels.full
     + Math.ceil(levels["half-up"] / 2)
     + Math.floor(levels["half-down"] / 2)
@@ -354,22 +401,63 @@ export function sharedSlotMaximums(sources: SpellSource[]) {
   return Object.fromEntries(Array.from({ length: 9 }, (_, index) => [String(index + 1), progression[index] || 0]));
 }
 
+const coinValues = { cp: 1, sp: 10, ep: 50, gp: 100, pp: 1000 };
+const denominations = ["pp", "gp", "ep", "sp", "cp"] as const;
+const toCopper = (gp: number) => Math.round((Number(gp) || 0) * 100);
+const purseCopper = (currency: CharacterData["currency"]) =>
+  denominations.reduce((sum, key) => sum + currency[key] * coinValues[key], 0);
+
 export function ledgerSummary(ledger: CharacterData["ledger"]): LedgerSummary {
-  const startingWealthGp = Math.max(0, Number(ledger.startingWealthGp) || 0);
-  let income = 0;
+  const starting = Math.max(0, toCopper(ledger.startingWealthGp));
+  let income = starting;
   let expense = 0;
   for (const transaction of ledger.transactions) {
-    const amount = Math.max(0, Number(transaction.amountGp) || 0);
+    const amount = Math.max(0, toCopper(transaction.amountGp));
     if (transaction.direction === "expense") expense += amount;
     else income += amount;
   }
-  const totalIncome = startingWealthGp + income;
   return {
-    startingWealthGp,
-    totalIncome,
-    totalExpense: expense,
-    balance: totalIncome - expense,
+    startingWealthGp: starting / 100,
+    totalIncome: income / 100,
+    totalExpense: expense / 100,
+    balance: (income - expense + toCopper(ledger.purseAdjustmentGp ?? 0)) / 100,
   };
+}
+
+export function setPurseCoin({ currency, ledger }: CharacterData, coin: keyof CharacterData["currency"], count: number) {
+  currency[coin] = Math.max(0, Math.trunc(count));
+  delete ledger.purseAdjustmentGp;
+  const cash = purseCopper(currency);
+  if (!ledger.transactions.length) {
+    ledger.startingWealthGp = cash / 100;
+    return;
+  }
+  const adjustment = cash - toCopper(ledgerSummary(ledger).balance);
+  if (adjustment) ledger.purseAdjustmentGp = adjustment / 100;
+}
+
+export function syncPurse({ currency, ledger }: CharacterData) {
+  const target = Math.max(0, toCopper(ledgerSummary(ledger).balance));
+  let delta = target - purseCopper(currency);
+  // Spend whole coins first, then break the smallest remaining coin if needed.
+  if (delta < 0) {
+    for (const key of denominations) {
+      const spent = Math.min(currency[key], Math.floor(-delta / coinValues[key]));
+      currency[key] -= spent;
+      delta += spent * coinValues[key];
+    }
+    if (delta < 0) {
+      const change = [...denominations].reverse().find(key => currency[key] > 0);
+      if (change) {
+        currency[change]--;
+        delta += coinValues[change];
+      }
+    }
+  }
+  for (const key of ["gp", "sp", "cp"] as const) {
+    currency[key] += Math.floor(delta / coinValues[key]);
+    delta %= coinValues[key];
+  }
 }
 
 export const spellPointCosts: Record<number, number> = {
@@ -406,19 +494,17 @@ const simpleWeapons = new Set([
 ]);
 const martialClasses = new Set(["barbarian", "fighter", "paladin", "ranger"]);
 
-// Apply the character's ruleset even if an imported weapon uses a different SRD edition.
+// Use the character’s rules with the weapon key supplied by the book.
 export function automaticWeaponProficiency(
   character: CharacterData, item: InventoryEntry, classKeys: (string | undefined)[] = [],
+  originWeapons: string[] = [],
 ): boolean | undefined {
   const modern = character.ruleset === "5e2024";
-  const prefix = modern ? "pcsheet-srd-2024-" : "pcsheet-srd-2014-";
-  const id = item.resourceId;
-  const weapon = id?.match(/^pcsheet-srd-20(?:14|24)-item-(.+)$/)?.[1] ??
-    (id ? weaponKeys.get(item.name) : undefined);
+  const weapon = item.weaponEffect?.weaponKey;
   if (!weapon) return undefined;
+  if (originWeapons.includes(weapon)) return true;
   const simple = simpleWeapons.has(weapon);
-  const classes = character.classes.map((c,i) => c.classResourceId.startsWith(prefix + "class-")
-    ? c.classResourceId.slice(prefix.length + 6) : classKeys[i] ?? "");
+  const classes = classKeys.map(key => key ?? "");
   const first = classes[0];
   if (classes.some(c => martialClasses.has(c))) return true;
   if (!["bard","cleric","druid","monk","rogue","sorcerer","warlock","wizard"].includes(first))
@@ -437,11 +523,6 @@ export function automaticWeaponProficiency(
         ["dagger", "dart", "sling", "quarterstaff", "light-crossbow"].includes(weapon)) return true;
     if (first === "druid" && ["club", "dagger", "dart", "javelin", "mace",
         "quarterstaff", "scimitar", "sickle", "sling", "spear"].includes(weapon)) return true;
-    if (character.origin.raceResourceId === prefix + "race-dwarf" &&
-        ["battleaxe", "handaxe", "light-hammer", "warhammer"].includes(weapon)) return true;
-    if (character.origin.raceResourceId === prefix + "race-elf" &&
-        character.origin.subraceId === "srd-14-elf-high-elf" &&
-        ["longsword", "shortsword", "shortbow", "longbow"].includes(weapon)) return true;
   }
   return false;
 }
@@ -455,12 +536,13 @@ export function derivedWeaponAttacks(
   character: CharacterData,
   context: CounterRuleContext,
   classKeys?: (string | undefined)[],
+  originWeapons?: string[],
 ): DerivedWeaponAttack[] {
   return character.inventory.filter(weaponIsActive).map((item) => {
     const weapon = item.weaponEffect!;
     const ability = weaponAttackAbility(item, context);
     const abilityModifier = context.abilityModifiers[ability];
-    const proficient = item.weaponProficient ?? automaticWeaponProficiency(character, item, classKeys);
+    const proficient = item.weaponProficient ?? automaticWeaponProficiency(character, item, classKeys, originWeapons);
     const notes = [
       proficient === undefined ? "熟练待确认（已计入）" : proficient ? "熟练" : "不熟练",
       weapon.propertiesText,
@@ -490,7 +572,7 @@ export function coinWeight(currency: CharacterData["currency"]) {
   return coins / COINS_PER_POUND;
 }
 
-export function inventoryWeightSummary(character: CharacterData): InventoryWeightSummary {
+export function inventoryWeightSummary(character: CharacterData, powerfulBuild = false): InventoryWeightSummary {
   const containers = new Map(
     character.inventory
       .filter((item) => item.container && item.quantity > 0)
@@ -511,8 +593,7 @@ export function inventoryWeightSummary(character: CharacterData): InventoryWeigh
   }
   const coins = coinWeight(character.currency);
   carriedWeight += coins;
-  const powerfulBuild = hasPowerfulBuild(character);
-  const capacity = Math.max(0, Number(character.abilities.str) || 0) *
+  const capacity = Math.max(0, Number(abilityTotals(character).scores.str) || 0) *
     CARRY_CAPACITY_PER_STRENGTH * (powerfulBuild ? 2 : 1);
   return {
     carriedWeight,
@@ -548,10 +629,34 @@ export function maximumSpellLevel(source: SpellSource) {
   return Object.entries(maximums).reduce((highest, [level, maximum]) => maximum > 0 ? Math.max(highest, Number(level)) : highest, 0);
 }
 
-export function preparedSpellLimit(data: ClassResourceData | null, level: number) {
-  if (!data?.preparedSpells?.length) return 0;
-  return Number(data.preparedSpells[Math.max(0, Math.min(20, level))] || 0);
+export function spellSelectionStats(
+  source: SpellSource,
+  context: {
+    selection: { level: number };
+    spellcasting: SpellcastingFeatureDefinition | null;
+    data: ClassResourceData | null;
+  } | undefined,
+  abilityModifier: number,
+) {
+  const level = context?.selection.level ?? 0;
+  const casting = context?.spellcasting;
+  const knownOnly = casting?.spellsKnown !== undefined;
+  const preparedLimit = casting?.spellsKnown?.[level] ?? (casting?.preparation
+    ? Math.max(1, abilityModifier + (casting.preparation === "ability-plus-half-level" ? Math.floor(level / 2) : level))
+    : casting?.preparedSpells?.[level] ?? context?.data?.preparedSpells?.[level]);
+  const spells = source.spells;
+  return {
+    cantripCount: spells.filter(s => s.level === 0 && !s.alwaysPrepared).length,
+    cantripLimit: casting?.cantripsKnown?.[level],
+    bonusCantrips: spells.filter(s => s.level === 0 && s.alwaysPrepared).length,
+    preparedCount: spells.filter(s => s.level > 0 && !s.alwaysPrepared && (knownOnly || s.prepared)).length,
+    preparedLimit,
+    alwaysPreparedCount: spells.filter(s => s.level > 0 && s.alwaysPrepared).length,
+    knownOnly,
+  };
 }
+
+export type SpellSelectionStats = ReturnType<typeof spellSelectionStats>;
 
 export function classResourceData(entry: ResourceEntry | undefined): ClassResourceData | null {
   if (!entry || entry.type !== "class" || !entry.data || !Array.isArray(entry.data.features) || !["5e2014", "5e2024"].includes(String(entry.data.ruleset)) || !entry.data.classKey) return null;
@@ -581,18 +686,23 @@ export function effectiveSubclassesForClass(classEntry: ResourceEntry | undefine
     const data = subclassResourceData(entry);
     if (!data || data.classKey !== classData.classKey) return [];
     const native = data.ruleset === classData.ruleset;
-    const compatible = data.compatibility?.mode === "fallback-only"
+    const compatible = (data.compatibility?.mode === "fallback-only" || data.compatibility?.mode === "selectable")
       && Array.isArray(data.compatibility.targetRulesets)
       && data.compatibility.targetRulesets.includes(classData.ruleset);
     return native || compatible ? [{ entry, data, native }] : [];
   });
-  const preferredByName = new Map<string, (typeof candidates)[number]>();
-  for (const candidate of candidates) {
-    const key = normalizedResourceName(candidate.entry.name);
-    const current = preferredByName.get(key);
-    if (!current || (!current.native && candidate.native)) preferredByName.set(key, candidate);
-  }
-  return [...preferredByName.values()]
+  const nativeNames = new Set(candidates.filter(candidate => candidate.native)
+    .map(({ entry }) => normalizedResourceName(entry.name)));
+  const seen = new Set<string>();
+  return candidates.filter(({ entry, data, native }) => {
+    const fallback = !native && data.compatibility?.mode === "fallback-only";
+    const name = normalizedResourceName(entry.name);
+    if (fallback && nativeNames.has(name)) return false;
+    const key = fallback ? "fallback:" + name : "id:" + (entry.packId || "") + ":" + entry.id;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  })
     .map(({ entry, data, native }) => {
       const levelMap = data.compatibility?.levelMap || {};
       return {
@@ -602,6 +712,8 @@ export function effectiveSubclassesForClass(classEntry: ResourceEntry | undefine
         sourceRuleset: data.ruleset,
         adapted: !native,
         packId: entry.packId,
+        packName: entry.packName,
+        packRequires: entry.packRequires,
         expandedSpells: data.expandedSpells || [],
         features: data.features.map((feature) => ({
           ...feature,
@@ -611,7 +723,7 @@ export function effectiveSubclassesForClass(classEntry: ResourceEntry | undefine
         })),
       };
     })
-    .sort((left, right) => left.name.localeCompare(right.name, "zh-CN") || Number(left.adapted) - Number(right.adapted));
+    .sort((left, right) => Number(left.adapted) - Number(right.adapted) || left.name.localeCompare(right.name, "zh-CN"));
 }
 
 export function spellcastingFeatureForClass(data: ClassResourceData | null, subclass: EffectiveSubclass | undefined, level: number): SpellcastingFeatureDefinition | null {

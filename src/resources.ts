@@ -5,7 +5,7 @@ License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
 Modified 2026-12-26 for PCSheet 0.9.0-beta.6. */
 import { validateResourceData } from "./resource-validation";
-import type { ArmorEquipmentEffectDefinition, BackgroundGrantsDefinition, ContainerDefinition, EffectiveSubclass, EquipmentEffectDefinition, ExpandedSpellDefinition, ItemCategory, ResourceEntry, ResourcePack, ResourceType, Ruleset, WeaponEffectDefinition } from "./types";
+import type { ClassResourceData, ArmorEquipmentEffectDefinition, BackgroundGrantsDefinition, ContainerDefinition, EffectiveSubclass, EquipmentEffectDefinition, ExpandedSpellDefinition, ItemCategory, ResourceEntry, ResourcePack, ResourceType, Ruleset, WeaponEffectDefinition } from "./types";
 import { LIBRARY_SCHEMA, RESOURCE_SCHEMA } from "./schema";
 import { normalizeArmorEquipmentEffect, normalizeBackgroundGrants, normalizeContainer, normalizeEquipmentEffectDefinitions, normalizeWeaponEffect } from "./data";
 
@@ -39,6 +39,9 @@ export function normalizeResourcePack(input: unknown): ResourcePack {
   if (typeof value.version !== "string" || !value.version.trim()) throw new Error("资源包缺少 version");
   if (!Array.isArray(value.entries)) throw new Error("资源包缺少 entries 数组");
   const packName = value.name;
+  if (value.requires !== undefined && (!Array.isArray(value.requires) ||
+      value.requires.some(book => !book || typeof book.id !== "string" || typeof book.name !== "string")))
+    throw new Error("资源包 requires 必须列出依赖书目的 id 和名称");
   const entries = value.entries.map((entry, index) => cleanEntry(entry, index, packName));
   if (new Set(entries.map((entry) => entry.id)).size !== entries.length)
     throw new Error("资源包存在重复条目 id");
@@ -53,6 +56,7 @@ export function normalizeResourcePack(input: unknown): ResourcePack {
     version: String(value.version).trim(),
     description: String(value.description || ""),
     enabled: value.enabled !== false,
+    ...(Array.isArray(value.requires) ? { requires: value.requires.map(({ id, name }) => ({ id, name })) } : {}),
     entries,
   };
 }
@@ -71,14 +75,9 @@ export function readResourceFiles(inputs: unknown[]): ResourcePack[] {
   return imports;
 }
 
-// 同名外部包按 id 更新，内置内容永远来自当前应用。
-export function mergePacks(current: ResourcePack[], imports: ResourcePack[], builtInId?: string | readonly string[]): ResourcePack[] {
-  const ids = typeof builtInId === 'string' ? [builtInId] : builtInId;
-  const merged = new Map(current.map((pack) => [pack.id, pack]));
-  for (const pack of imports) {
-    const core = ids?.includes(pack.id) && merged.get(pack.id);
-    merged.set(pack.id, core ? { ...core, enabled: pack.enabled } : pack);
-  }
+export function mergePacks(current: ResourcePack[], imports: ResourcePack[]): ResourcePack[] {
+  const merged = new Map(current.map(pack => [pack.id, pack]));
+  for (const pack of imports) merged.set(pack.id, pack);
   return [...merged.values()];
 }
 
@@ -104,15 +103,48 @@ export const resourceTemplate = {
 export const resourcesByType = (packs: ResourcePack[], type: ResourceType) =>
   packs
     .filter((pack) => pack.enabled)
-    .flatMap((pack) => pack.entries.map((entry) => ({ ...entry, packId: pack.id, packName: pack.name })))
-    .filter((entry) => entry.type === type)
+    .flatMap((pack) => pack.entries.filter(entry => entry.type === type)
+      .map(entry => ({ ...entry, packId: pack.id, packName: pack.name, packRequires: pack.requires })))
     .sort(compareResourcesByLevelThenName);
+
+// Classes and grants keep their own rules. Only these picker entries can cross editions.
+const legacyChoices = new Set<ResourceType>(["race", "background", "feat", "item", "spell"]);
+
+// Resource IDs are unique within a book.
+type BookEntry = Pick<ResourceEntry, "id" | "packId">;
+
+export function findResource<T extends BookEntry>(entries: T[], id: string, packId?: string) {
+  if (!id) return undefined;
+  if (packId) return entries.find(entry => entry.id === id && entry.packId === packId);
+  // A legacy reference without a book can only be resolved unambiguously.
+  const matches = entries.filter(entry => entry.id === id);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+export function selectionValue(entry: BookEntry | undefined, options: BookEntry[]) {
+  if (!entry) return "";
+  return options.some(other => other.id === entry.id && other.packId !== entry.packId)
+    ? resourceOptionKey(entry) : entry.id;
+}
+
+export function resourceOptionKey(entry: BookEntry | undefined) {
+  if (!entry) return "";
+  return entry.packId ? entry.packId + ":" + entry.id : entry.id;
+}
+
+export function isLegacyChoice(entry: ResourceEntry | undefined, ruleset: Ruleset) {
+  return ruleset === "5e2024" && !!entry && legacyChoices.has(entry.type) && resourceRuleset(entry) === "5e2014";
+}
 
 export const resourcesByTypeForRuleset = (
   packs: ResourcePack[],
   type: ResourceType,
   ruleset: Ruleset,
-) => resourcesByType(packs, type).filter((entry) => resourceRuleset(entry) === ruleset);
+) => {
+  const entries = resourcesByType(packs, type);
+  return [...entries.filter(entry => resourceRuleset(entry) === ruleset),
+    ...entries.filter(entry => isLegacyChoice(entry, ruleset))];
+};
 
 export function preferResourcesByRuleset(
   entries: ResourceEntry[],
@@ -195,6 +227,39 @@ export function resourceRuleset(entry: ResourceEntry | undefined): Ruleset | und
   return undefined;
 }
 
+// Do not substitute an unrelated book when a declared dependency is offline.
+function bookSpell(candidates: ResourceEntry[], owner?: Pick<ResourceEntry, "packId" | "packRequires">, classPackId?: string) {
+  const local = owner?.packId && candidates.find(entry => entry.packId === owner.packId);
+  if (local) return local;
+  const required = owner?.packRequires;
+  if (required?.length) {
+    const dependencies = candidates.filter(entry => required.some(book => book.id === entry.packId));
+    return dependencies.length === 1 ? dependencies[0] : undefined;
+  }
+  const fromClass = classPackId && candidates.find(entry => entry.packId === classPackId);
+  return fromClass || (candidates.length === 1 ? candidates[0] : undefined);
+}
+
+export function classSpellGrants(
+  level: number, resource: ResourceEntry | undefined, data: ClassResourceData | null,
+  subclass: EffectiveSubclass | undefined, spells: ResourceEntry[],
+) {
+  const fixedIds = new Set(data?.features.filter(feature => feature.level <= level)
+    .flatMap(feature => feature.spells ?? []));
+  const fixed: ResourceEntry[] = [];
+  for (const id of fixedIds) {
+    const candidates = spells.filter(entry => entry.id === id && resourceRuleset(entry) === data?.ruleset);
+    const spell = bookSpell(candidates, resource);
+    if (spell) fixed.push(spell);
+  }
+  const expanded = subclass?.expandedSpells.filter(g => g.alwaysPrepared && g.level <= level) ?? [];
+  const resolved = subclass ? resolveExpandedSpellResources(expanded, subclass, resource, spells) : [];
+  return {
+    entries: [...fixed, ...resolved.map(grant => grant.resource)],
+    complete: fixed.length === fixedIds.size && resolved.length === expanded.length,
+  };
+}
+
 const normalizedSpellName = (value: string) => value.toLocaleLowerCase("zh-CN").replace(/[^a-z0-9\u3400-\u9fff]/g, "");
 
 export function resolveExpandedSpellResources(
@@ -204,14 +269,14 @@ export function resolveExpandedSpellResources(
   spellResources: ResourceEntry[],
 ) {
   return definitions.flatMap((definition) => {
-    const referenced = spellResources.find((entry) => entry.id === definition.spellId && entry.packId === subclass.packId)
-      || spellResources.find((entry) => entry.id === definition.spellId);
+    const referenced = bookSpell(spellResources.filter(entry => entry.id === definition.spellId),
+      subclass, classResource?.packId);
     if (!referenced) return [];
     const targetRuleset = resourceRuleset(classResource);
     const target = subclass.adapted
-      ? spellResources.find((entry) => entry.packId === classResource?.packId && normalizedSpellName(entry.name) === normalizedSpellName(referenced.name))
-        || spellResources.find((entry) => resourceRuleset(entry) === targetRuleset && normalizedSpellName(entry.name) === normalizedSpellName(referenced.name))
+      ? bookSpell(spellResources.filter(entry => (entry.packId === classResource?.packId || resourceRuleset(entry) === targetRuleset) &&
+          normalizedSpellName(entry.name) === normalizedSpellName(referenced.name)), classResource)
       : undefined;
-    return [{ definition, resource: target || referenced }];
+    return [{ definition, referenced, resource: target || referenced }];
   });
 }

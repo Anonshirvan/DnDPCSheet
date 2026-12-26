@@ -8,9 +8,27 @@ import { Icon } from "../icons";
 import { Field, TextArea, PageTitle, Panel, EmptyState, AddEntryButton } from "../primitives";
 import { casterLevelModeLabels, recoveryTriggerLabels } from "../meta";
 import { abilityMeta, signed } from "../../data";
-import { pactSlotProgression, preparedSpellLimit, sharedSlotMaximums, spellPointMaximum, spellPointCost } from "../../rules";
+import { pactSlotProgression, spellSelectionStats, sharedSlotMaximums, spellPointMaximum, spellPointCost } from "../../rules";
 import type { AbilityKey, RecoveryTrigger, SpellSourceKind, SpellSource } from "../../types";
 import type { SheetViewModel } from "../view-model";
+
+function SpellCount({ label, count, limit, extra, extraLabel }: {
+  label: string;
+  count: number;
+  limit?: number;
+  extra: number;
+  extraLabel: string;
+}) {
+  const excess = limit === undefined ? 0 : count - limit;
+  return (
+    <div className={excess > 0 ? "limit-warning" : ""}>
+      <span>{label}</span>
+      <strong>{count}{limit !== undefined && " / " + limit}</strong>
+      {excess > 0 && <small role="alert">超出上限 {excess} 道</small>}
+      {extra > 0 && <small>{extraLabel} {extra} 道，不占名额</small>}
+    </div>
+  );
+}
 
 export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
   const {
@@ -64,42 +82,33 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
       const classContext = classSummary.find(
         ({ selection }) => selection.id === source.sourceRef,
       );
-      const preparedLimit = classContext
-        ? preparedSpellLimit(classContext.data, classContext.selection.level)
-        : 0;
-      const preparedCount = source.spells.filter(
-        (spell) => spell.level > 0 && spell.prepared && !spell.alwaysPrepared,
-      ).length;
-      const alwaysPreparedCount = source.spells.filter(
-        (spell) => spell.alwaysPrepared,
-      ).length;
+      const {
+        cantripCount, cantripLimit, bonusCantrips, preparedCount, preparedLimit,
+        alwaysPreparedCount, knownOnly,
+      } = spellSelectionStats(source, classContext, abilityMod(source.ability));
       const sorted = [...source.spells].sort(
         (a, b) => a.level - b.level || a.name.localeCompare(b.name, "zh-CN"),
       );
-      const prepared = sorted.filter((spell) => spell.prepared);
-      const indexed = [
-        ...new Set(
-          sorted.filter((spell) => !spell.prepared).map((spell) => spell.level),
-        ),
-      ].map((spellLevel) => ({
-        label: spellLevel ? `${spellLevel} 环` : "戏法",
-        spells: sorted.filter(
-          (spell) => !spell.prepared && spell.level === spellLevel,
-        ),
-      }));
-      const groups = [
-        ...(prepared.length
-          ? [{ label: "已准备与始终准备", spells: prepared }]
-          : []),
-        ...indexed,
-      ];
+      const grouped = new Map<string, SpellSource["spells"]>([
+        ["已知戏法", []], ["赠送戏法", []], ["始终准备", []], ["已准备", []],
+      ]);
+      for (const spell of sorted) {
+        const label = !spell.level
+          ? spell.alwaysPrepared ? "赠送戏法" : "已知戏法"
+          : spell.alwaysPrepared ? "始终准备"
+          : !knownOnly && spell.prepared ? "已准备"
+          : spell.level + " 环";
+        if (!grouped.has(label)) grouped.set(label, []);
+        grouped.get(label)!.push(spell);
+      }
+      const groups = Array.from(grouped, ([label, spells]) => ({ label, spells }))
+        .filter(group => group.spells.length);
       const togglePrepared = (spellIndex: number) => {
         const spell = character.spellSources[sourceIndex].spells[spellIndex];
-        if (spell.alwaysPrepared) return;
+        if (knownOnly || !spell.level || spell.alwaysPrepared) return;
         if (
           !spell.prepared &&
-          spell.level > 0 &&
-          preparedLimit &&
+          preparedLimit !== undefined &&
           preparedCount >= preparedLimit
         ) {
           notify(`已达到 ${preparedLimit} 道准备法术上限`);
@@ -210,21 +219,11 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
                 <small>{source.casterLevel} 级来源</small>
               </div>
             )}
-            {classContext && preparedLimit > 0 && (
-              <div
-                className={preparedCount > preparedLimit ? "limit-warning" : ""}
-              >
-                <span>已准备法术</span>
-                <strong>
-                  {preparedCount} / {preparedLimit}
-                </strong>
-                <small>
-                  {alwaysPreparedCount
-                    ? `另有 ${alwaysPreparedCount} 道始终准备`
-                    : "不含戏法"}
-                </small>
-              </div>
-            )}
+            <SpellCount label="已知戏法" count={cantripCount} limit={cantripLimit}
+              extra={bonusCantrips} extraLabel="赠送戏法" />
+            <SpellCount label={knownOnly ? "已知环阶法术" : "已准备法术"}
+              count={preparedCount} limit={preparedLimit}
+              extra={alwaysPreparedCount} extraLabel="始终准备" />
             {classContext?.data?.spellbook && (
               <div>
                 <span>法术书</span>
@@ -270,34 +269,16 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
                       const spellIndex = source.spells.findIndex(
                         (entry) => entry.id === spell.id,
                       );
+                      const fixedState = !spell.level
+                        ? spell.alwaysPrepared ? "赠送戏法" : "已知戏法"
+                        : spell.alwaysPrepared ? "始终准备" : knownOnly ? "已知" : "";
+                      const prepared = spell.level > 0 && (spell.alwaysPrepared || (!knownOnly && spell.prepared));
                       return (
                         <article
-                          className={`spell-entry ${spell.prepared ? "prepared" : ""}`}
+                          className={`spell-entry ${prepared ? "prepared" : ""}`}
                           key={spell.id}
                         >
-                          <button
-                            className="prepare-rune"
-                            type="button"
-                            disabled={spell.alwaysPrepared}
-                            aria-label={
-                              spell.alwaysPrepared
-                                ? "始终准备"
-                                : spell.prepared
-                                  ? "取消准备法术"
-                                  : "准备法术"
-                            }
-                            title={
-                              spell.alwaysPrepared
-                                ? "始终准备"
-                                : spell.prepared
-                                  ? "取消准备"
-                                  : "准备"
-                            }
-                            onClick={() => togglePrepared(spellIndex)}
-                          >
-                            ✦
-                          </button>
-                          <div>
+                          <div className="spell-entry-head">
                             <Field
                               value={spell.name}
                               editing={editing}
@@ -311,11 +292,38 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
                                 })
                               }
                             />
+                            {fixedState ? (
+                              <span className="spell-state">{fixedState}</span>
+                            ) : (
+                              <button
+                                className="prepare-rune"
+                                type="button"
+                                aria-label={(spell.prepared ? "取消准备" : "准备") + "法术 " + spell.name}
+                                onClick={() => togglePrepared(spellIndex)}
+                              >
+                                {spell.prepared ? "取消准备" : "准备"}
+                              </button>
+                            )}
+                            {editing && !spell.alwaysPrepared && (
+                              <button
+                                className="icon-button danger"
+                                type="button"
+                                aria-label="删除法术"
+                                onClick={() =>
+                                  mutate((draft) => {
+                                    draft.spellSources[sourceIndex].spells.splice(spellIndex, 1);
+                                  })
+                                }
+                              >
+                                <Icon name="trash" size={15} />
+                              </button>
+                            )}
+                          </div>
+                          <div>
                             <p>
                               {spell.level ? `${spell.level} 环` : "戏法"} ·{" "}
                               {spell.school}
                               {spell.ritual ? " · 仪式" : ""} · {spell.source}
-                              {spell.alwaysPrepared ? " · 始终准备" : ""}
                             </p>
                             <details className="spell-description">
                               <summary>简介</summary>
@@ -390,23 +398,6 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
                               <small>{recoveryTriggerLabels[spell.freeUsesRecovery]}恢复</small>
                             ) : null}
                           </div>
-                          {editing && !spell.alwaysPrepared && (
-                            <button
-                              className="icon-button danger"
-                              type="button"
-                              aria-label="删除法术"
-                              onClick={() =>
-                                mutate((draft) => {
-                                  draft.spellSources[sourceIndex].spells.splice(
-                                    spellIndex,
-                                    1,
-                                  );
-                                })
-                              }
-                            >
-                              <Icon name="trash" size={15} />
-                            </button>
-                          )}
                         </article>
                       );
                     })}
@@ -533,7 +524,7 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
               <div className="slots spell-point-costs">
                 <span className="slot cantrip">
                   <b>戏法</b>
-                  <small>任意</small>
+                  <small>不耗法术位</small>
                 </span>
                 {Object.entries(sharedSlotMax).map(([level, maximum]) => {
                   const cost = spellPointCost(Number(level));
@@ -571,7 +562,7 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
               <div className="slots">
                 <span className="slot cantrip">
                   <b>戏法</b>
-                  <small>任意</small>
+                  <small>不耗法术位</small>
                 </span>
                 {Object.entries(sharedSlotMax).map(([level, maximum]) => {
                   const current = Math.min(

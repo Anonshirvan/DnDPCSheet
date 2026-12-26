@@ -4,7 +4,51 @@ You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
 Modified 2026-12-26 for PCSheet 0.9.0-beta.5. */
-import type { AbilityKey, ProficiencyLevel, SkillKey } from "./types";
+import { readCharacter } from "./data";
+import type { AbilityKey, CharacterData, CharacterExport, ProficiencyLevel, SkillKey } from "./types";
+
+const maxArchiveBytes = 32 * 1024 * 1024;
+
+function checkArchiveSize(bytes: number) {
+  if (bytes > maxArchiveBytes) throw new Error("角色档案未压缩大小不能超过 32 MiB");
+}
+
+export async function archiveBlob(payload: CharacterExport): Promise<Blob> {
+  const json = new Blob([JSON.stringify(payload)], { type: "application/json" });
+  checkArchiveSize(json.size);
+  if (typeof CompressionStream === "undefined") return json;
+  const compressed = json.stream().pipeThrough(new CompressionStream("gzip"));
+  return new Response(compressed, { headers: { "Content-Type": "application/gzip" } }).blob();
+}
+
+export async function readArchive(file: File): Promise<CharacterData> {
+  const header = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+  const gzip = header[0] === 0x1f && header[1] === 0x8b;
+  if (!gzip) checkArchiveSize(file.size);
+  if (gzip && typeof DecompressionStream === "undefined")
+    throw new Error("当前浏览器不支持解压，请升级浏览器或导入 JSON 档案");
+
+  // Enforce the limit on actual output bytes before buffering any oversized archive.
+  const bytes = gzip ? file.stream().pipeThrough(new DecompressionStream("gzip")) : file.stream();
+  let size = 0;
+  const limited = bytes.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      size += chunk.byteLength;
+      checkArchiveSize(size);
+      controller.enqueue(chunk);
+    },
+  }));
+  let parsed: Partial<CharacterExport>;
+  try {
+    const data = await new Response(limited).arrayBuffer();
+    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
+  } catch (error) {
+    if (size > maxArchiveBytes) throw error;
+    throw new Error("角色档案已损坏或格式无效");
+  }
+  if (parsed?.app !== "PCSheet") throw new Error("角色档案格式无效");
+  return readCharacter(parsed.character);
+}
 
 // 导出格式复刻参考 XLSM 隐藏“录卡”表的拼接公式：
 // 海豹骰 `.dst` 指令一行输出；梨骰 `.角色卡记录` 按行输出。

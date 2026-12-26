@@ -36,6 +36,8 @@ import type {
 import type { AdjustmentTarget, PageKey } from "./meta";
 
 export interface ClassSummaryEntry {
+  className: string;
+  subclassName?: string;
   missingSource: boolean;
   selection: ClassSelection;
   resource: ResourceEntry | undefined;
@@ -63,7 +65,6 @@ export interface SheetViewModel {
   downloadJson: (filename: string, data: unknown) => void;
   portraitInputRef: RefObject<HTMLInputElement | null>;
   resourceImportRef: RefObject<HTMLInputElement | null>;
-  builtInPackIds: readonly string[];
 
   setModalType: (type: ResourceType | null) => void;
   setAdjustmentTarget: (target: AdjustmentTarget | null) => void;
@@ -77,6 +78,8 @@ export interface SheetViewModel {
   setPendingSpecialAbilityGrant: (grant: SpecialAbilityGrantDefinition | null) => void;
 
   totalLevel: number;
+  scores: CharacterData["abilities"];
+  cappedFeats: Set<string>;
   proficiency: number;
   armorClass: number;
   initiative: number;
@@ -87,10 +90,12 @@ export interface SheetViewModel {
   equipmentTargetActive: (target: string) => boolean;
   equippedArmorActive: boolean;
   counterContext: CounterRuleContext;
+  activeCounters: CharacterData["counters"];
   formulaVariables: FormulaVariables;
   abilityMod: (key: AbilityKey) => number;
   checkValue: (ability: AbilityKey) => number;
   saveValue: (ability: AbilityKey) => number;
+  effectiveSaveAdjustment: (ability: AbilityKey) => RollAdjustment;
   skillValue: (key: SkillKey) => number;
   effectiveSkillAdjustment: (key: SkillKey) => RollAdjustment;
   safeBonus: (adjustment: BonusAdjustment, variables: FormulaVariables) => number;
@@ -108,8 +113,11 @@ export interface SheetViewModel {
   raceOptions: ResourceEntry[];
   backgroundOptions: ResourceEntry[];
   selectedRace: ResourceEntry | undefined;
+  originWeapons: string[];
   selectedRaceData: RaceResourceData | null;
   selectedSubrace: SubraceResourceDefinition | undefined;
+  automaticSpeed: number | undefined;
+  followOriginSpeed: () => void;
   selectedBackground: ResourceEntry | undefined;
   backgroundGrants: BackgroundGrantsDefinition | undefined;
   backgroundGrantedSkills: Set<SkillKey>;
@@ -127,7 +135,7 @@ export interface SheetViewModel {
   }>;
   updateClassSelection: (
     selectionId: string,
-    patch: Partial<Pick<ClassSelection, "classResourceId" | "level" | "subclassId">>,
+    patch: Partial<Pick<ClassSelection, "classResourceId" | "classPackId" | "level" | "subclassId" | "subclassPackId">>,
   ) => void;
   addClassSelection: () => void;
   removeClassSelection: (selectionId: string) => void;

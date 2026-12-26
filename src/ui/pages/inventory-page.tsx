@@ -8,8 +8,8 @@ import { Icon } from "../icons";
 import { Field, TextArea, PageTitle, Panel, EmptyState, AddEntryButton } from "../primitives";
 import { itemCategoryMeta, derivedStatLabels, modifierOperationLabels } from "../meta";
 import { signed } from "../../data";
-import { armorCategoryDefaults, automaticWeaponProficiency } from "../../rules";
-import type { ItemCategory } from "../../types";
+import { armorCategoryDefaults, automaticWeaponProficiency, wearsArmor } from "../../rules";
+import type { InventoryEntry, ItemCategory } from "../../types";
 import type { SheetViewModel } from "../view-model";
 
 function proficiencyLabel(proficient?: boolean) {
@@ -26,6 +26,19 @@ export function InventoryPage({ sheet }: { sheet: SheetViewModel }) {
     equipmentEffectStateByKey,
     weightSummary,
   } = sheet;
+  const updateEquipment = (index: number, change: Partial<Pick<InventoryEntry, "quantity" | "equipped" | "attuned">>) => {
+    const endsSpell = character.combat.armorCategory === "mageArmor" &&
+      wearsArmor({ ...character.inventory[index], ...change });
+    mutate(draft => {
+      Object.assign(draft.inventory[index], change);
+      if (endsSpell) {
+        draft.combat.armorCategory = "unarmored";
+        draft.combat.armorClass = 10;
+        draft.combat.armorMaxDex = armorCategoryDefaults.unarmored.maxDex;
+      }
+    });
+    if (endsSpell) sheet.notify("已穿上护甲，法师护甲结束");
+  };
     const classKeys = sheet.classSummary.map(c => c.data?.classKey);
     const containerSummaryById = new Map(
       weightSummary.containers.map((entry) => [entry.itemId, entry]),
@@ -136,7 +149,7 @@ export function InventoryPage({ sheet }: { sheet: SheetViewModel }) {
                             draft.inventory[index].weaponProficient = value === "auto" ? undefined : value === "true";
                           });
                         }}>
-                        <option value="auto">自动（{proficiencyLabel(automaticWeaponProficiency(character, item, classKeys))}）</option>
+                        <option value="auto">自动（{proficiencyLabel(automaticWeaponProficiency(character, item, classKeys, sheet.originWeapons))}）</option>
                         <option value="true">熟练</option>
                         <option value="false">不熟练</option>
                       </select>
@@ -289,11 +302,7 @@ export function InventoryPage({ sheet }: { sheet: SheetViewModel }) {
                   value={item.quantity}
                   editing
                   label="数量"
-                  onChange={(value) =>
-                    mutate((draft) => {
-                      draft.inventory[index].quantity = Number(value);
-                    })
-                  }
+                  onChange={value => updateEquipment(index, { quantity: Number(value) })}
                 />
               </label>
               <label className="inventory-number inventory-weight">
@@ -316,12 +325,7 @@ export function InventoryPage({ sheet }: { sheet: SheetViewModel }) {
                 type="button"
                 aria-label={item.equipped ? "卸下物品" : "装备物品"}
                 title={item.equipped ? "卸下物品" : "装备物品"}
-                onClick={() =>
-                  mutate((draft) => {
-                    draft.inventory[index].equipped =
-                      !draft.inventory[index].equipped;
-                  })
-                }
+                onClick={() => updateEquipment(index, { equipped: !item.equipped })}
               >
                 <Icon name="check" size={14} />
               </button>
@@ -330,12 +334,7 @@ export function InventoryPage({ sheet }: { sheet: SheetViewModel }) {
                 type="button"
                 aria-label={item.attuned ? "解除调谐" : "调谐物品"}
                 title={item.attuned ? "解除调谐" : "调谐物品"}
-                onClick={() =>
-                  mutate((draft) => {
-                    draft.inventory[index].attuned =
-                      !draft.inventory[index].attuned;
-                  })
-                }
+                onClick={() => updateEquipment(index, { attuned: !item.attuned })}
               >
                 <Icon name="spark" size={14} />
               </button>

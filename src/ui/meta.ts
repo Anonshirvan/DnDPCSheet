@@ -57,7 +57,7 @@ export const casterLevelModeLabels: Record<CasterLevelMode, string> = {
   full: "全施法者",
   "half-up": "1/2 施法者 · 向上取整",
   "half-down": "1/2 施法者 · 合并法术位时向下取整",
-  "third-down": "1/3 施法者 · 向下取整",
+  "third-down": "1/3 施法者 · 合并法术位时向下取整",
   pact: "契约施法者",
 };
 

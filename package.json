@@ -2,13 +2,12 @@
   "name": "pcsheet",
   "private": true,
   "license": "GPL-3.0-only",
-  "version": "0.9.0-beta.7",
+  "version": "0.9.0-beta.8",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build && node scripts/prepare-dist.mjs",
     "test:subclass-compat": "esbuild scripts/subclass-compat.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.tmp/subclass-compat.test.mjs && node node_modules/.tmp/subclass-compat.test.mjs",
-    "test:srd": "esbuild scripts/srd.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.tmp/srd.test.mjs && node node_modules/.tmp/srd.test.mjs",
     "test:rules": "esbuild scripts/rules.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.tmp/rules.test.mjs && node node_modules/.tmp/rules.test.mjs",
     "test:export": "esbuild scripts/export.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.tmp/export.test.mjs && node node_modules/.tmp/export.test.mjs",
     "test:history": "esbuild scripts/history.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.tmp/history.test.mjs && node node_modules/.tmp/history.test.mjs",
@@ -22,7 +21,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "build:public": "npm run build",
-    "test:app": "npm run test:srd && npm run test:rules && npm run test:export && npm run test:subclass-compat && npm run test:history && npm run test:storage",
+    "test:app": "npm run test:rules && npm run test:export && npm run test:subclass-compat && npm run test:history && npm run test:storage",
     "rollback:public": "node scripts/rollback.mjs",
     "check:source": "node scripts/check-source.mjs"
   },

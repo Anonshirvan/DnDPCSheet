@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.5. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.8. */
 import { CHARACTER_SCHEMA, storageKeys } from "./schema";
 import type {
   CharacterData,
@@ -22,6 +22,36 @@ import {
 } from "./database";
 
 export const CHARACTER_REVISION_LIMIT = 100;
+
+export function sameCharacterContent(left: CharacterData, right: CharacterData, resetting = false) {
+  if (left === right) return true;
+  if (left.ruleset !== right.ruleset || (!resetting && left.id !== right.id) ||
+      left.identity?.portrait !== right.identity?.portrait) return false;
+
+  // Compare the shape that survives a save/load round trip, including optional defaults.
+  const content = (character: CharacterData) => {
+    const copy = readCharacter(character);
+    copy.updatedAt = "";
+    copy.identity.portrait = ""; // Already compared without serializing a large image.
+    if (resetting && copy.classes.length === 1 && copy.combat.hitDicePools.length === 1) {
+      // A fresh blank sheet generates three new IDs. Preserve any unrelated references.
+      const selection = copy.classes[0];
+      const pool = copy.combat.hitDicePools[0];
+      if (pool.sourceId === selection.id) pool.sourceId = "";
+      copy.id = selection.id = pool.id = "";
+    }
+    return JSON.stringify(copy, (_, value) =>
+      value && typeof value === "object" && !Array.isArray(value)
+        ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]))
+        : value);
+  };
+  try {
+    return content(left) === content(right);
+  } catch {
+    // A damaged history entry cannot substitute for a restorable snapshot.
+    return false;
+  }
+}
 
 export function compareRevisionsNewestFirst(
   left: CharacterRevision,
@@ -208,10 +238,15 @@ async function appendRevision(
   character: CharacterData,
   reason: CharacterRevisionReason,
   protectedId?: string,
-): Promise<CharacterRevision> {
+): Promise<CharacterRevision | null> {
   const revisions = tx.objectStore(REVISION_STORE);
   const heads = tx.objectStore(HEAD_STORE);
   const currentHead = await requestResult<CharacterRevisionHead | undefined>(heads.get(character.id));
+  if (currentHead) {
+    const head = await requestResult(revisions.get(currentHead.revisionId));
+    if (isCurrentRevision(head) && head.characterId === character.id &&
+        sameCharacterContent(head.character, character)) return null;
+  }
   const revision = createCharacterRevision(character, reason, {
     parentRevisionId: currentHead?.revisionId,
   });
@@ -244,25 +279,43 @@ type Replacement =
   | { reason: "before-restore"; revisionId: string; characterId: string }
   | { reason: "before-import" | "before-reset"; next: CharacterData };
 
-export function replaceCharacter(current: CharacterData, change: Replacement): Promise<CharacterData> {
+// An archive carries the character, not its history node. Scan newest first
+// without loading a whole history of portraits into memory at once.
+async function importedRevisionId(tx: IDBTransaction, character: CharacterData) {
+  const request = tx.objectStore(REVISION_STORE).index(CREATED_AT_INDEX).openCursor(null, "prev");
+  for (let cursor = await requestResult(request); cursor; cursor = await requestResult(request)) {
+    const revision = cursor.value;
+    if (isCurrentRevision(revision) && revision.characterId === character.id &&
+        sameCharacterContent(revision.character, character)) return revision.id;
+    cursor.continue();
+  }
+}
+
+export async function replaceCharacter(current: CharacterData, change: Replacement): Promise<CharacterData> {
+  checkLevelCounts(current);
+  if (change.reason !== "before-restore") {
+    checkLevelCounts(change.next);
+    if (sameCharacterContent(current, change.next, change.reason === "before-reset")) return current;
+  }
   return guardedWrite(revisionStores, async (tx) => {
-    checkLevelCounts(current);
     let next: CharacterData;
     if (change.reason === "before-restore") {
       const target = await requestResult(tx.objectStore(REVISION_STORE).get(change.revisionId));
       if (!isCurrentRevision(target) || target.characterId !== change.characterId ||
         target.character.id !== change.characterId) throw new Error("所选历史节点无效或已被删除");
       next = readCharacter(target.character);
+      if (sameCharacterContent(current, next)) return current;
       await appendRevision(tx, current, change.reason, target.id);
       tx.objectStore(HEAD_STORE).put({ characterId: target.characterId, revisionId: target.id });
     } else {
-      checkLevelCounts(change.next);
       next = change.next;
-      await appendRevision(tx, current, change.reason);
+      const targetId = change.reason === "before-import" ? await importedRevisionId(tx, next) : undefined;
+      await appendRevision(tx, current, change.reason, targetId);
+      if (targetId) tx.objectStore(HEAD_STORE).put({ characterId: next.id, revisionId: targetId });
     }
     tx.objectStore(SHEET_STORE).put(next, storageKeys.character);
     return next;
-  });
+  }, result => result !== current);
 }
 
 export async function deleteCharacterRevision(id: string, confirmedIds?: string[]): Promise<string[]> {

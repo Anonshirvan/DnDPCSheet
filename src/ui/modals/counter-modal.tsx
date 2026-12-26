@@ -238,6 +238,9 @@ export function CounterModal({
             </select>
           </label>
         </div>
+        {preset !== "manual" && (
+          <p className="rest-note">完成长休时结算休息资源。游戏中到了黎明，另点「黎明恢复」，即使没有长休也能结算。</p>
+        )}
         <div className="counter-preview">
           <span>计算上限</span>
           <strong>{formulaError ? "—" : maximumPreview}</strong>

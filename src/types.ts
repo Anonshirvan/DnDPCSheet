@@ -32,6 +32,7 @@ export type ProficiencyLevel = 0 | 0.5 | 1 | 2;
 export type ResourceType = "feature" | "feat" | "specialAbility" | "item" | "spell" | "class" | "subclass" | "race" | "background";
 export type Ruleset = "5e2014" | "5e2024";
 export type ArmorCategory = "heavy" | "medium" | "light" | "unarmored";
+export type ArmorMethod = ArmorCategory | "barbarian" | "monk" | "mageArmor";
 export type ItemCategory = "weapon" | "armor" | "adventuring" | "magic";
 export type CasterLevelMode = "none" | "full" | "half-up" | "half-down" | "third-down" | "pact";
 export type SpellSourceKind = "race" | "feat" | "classFeature" | "spellcasting" | "pact";
@@ -54,6 +55,7 @@ export interface BonusAdjustment {
 
 export interface RollAdjustment extends BonusAdjustment {
   proficiency: ProficiencyLevel;
+  proficiencyOverride?: boolean;
 }
 
 export interface ScalingValue {
@@ -88,6 +90,7 @@ export interface ArmorEquipmentEffectDefinition {
 }
 
 export interface WeaponEffectDefinition {
+  weaponKey?: string;
   damage: string;
   damageType: string;
   finesse: boolean;
@@ -150,6 +153,7 @@ export interface ResourceEntry {
   data?: Record<string, unknown>;
   packId?: string;
   packName?: string;
+  packRequires?: ResourcePack["requires"];
 }
 
 export interface ResourceFeatureDefinition {
@@ -157,6 +161,7 @@ export interface ResourceFeatureDefinition {
   name: string;
   level: number;
   description: string;
+  abilityScoreIncrease?: boolean;
   source?: string;
   spells?: string[];
   spellcasting?: SpellcastingFeatureDefinition;
@@ -173,9 +178,16 @@ export interface SpellcastingFeatureDefinition {
   mode: Exclude<CasterLevelMode, "none">;
   ability: AbilityKey;
   spellListClassNames?: string[];
+  // Progression tables are indexed by class level, including a level-zero placeholder.
+  cantripsKnown?: number[];
+  spellsKnown?: number[];
+  preparedSpells?: number[];
+  preparation?: "ability-plus-level" | "ability-plus-half-level";
 }
 
 export interface SubraceResourceDefinition {
+  speed?: number;
+  weaponProficiencies?: string[];
   id: string;
   name: string;
   description?: string;
@@ -189,7 +201,7 @@ export interface ExpandedSpellDefinition {
 }
 
 export interface SubclassCompatibilityDefinition {
-  mode: "fallback-only";
+  mode: "fallback-only" | "selectable";
   targetRulesets: Ruleset[];
   levelMap?: Record<string, number>;
 }
@@ -209,11 +221,16 @@ export interface EffectiveSubclass {
   sourceRuleset: Ruleset;
   adapted: boolean;
   packId?: string;
+  packName?: string;
+  packRequires?: ResourcePack["requires"];
   expandedSpells: ExpandedSpellDefinition[];
   features: ResourceFeatureDefinition[];
 }
 
 export interface RaceResourceData extends Record<string, unknown> {
+  speed?: number;
+  weaponProficiencies?: string[];
+  powerfulBuild?: boolean;
   features: ResourceFeatureDefinition[];
   subraces: SubraceResourceDefinition[];
 }
@@ -221,6 +238,7 @@ export interface RaceResourceData extends Record<string, unknown> {
 export interface ClassResourceData extends Record<string, unknown> {
   ruleset: Ruleset;
   classKey: string;
+  savingThrows?: AbilityKey[];
   hitDie: number;
   subclassLabel: string;
   subclassLevel: number;
@@ -237,6 +255,7 @@ export interface ResourcePack {
   version: string;
   description?: string;
   enabled: boolean;
+  requires?: { id: string; name: string }[];
   entries: ResourceEntry[];
 }
 
@@ -246,6 +265,7 @@ export interface SheetEntry {
   description: string;
   source: string;
   resourceId?: string;
+  resourcePackId?: string;
   sectionRef?: string;
   sortLevel: number;
 }
@@ -253,6 +273,7 @@ export interface SheetEntry {
 export interface FeatEntry extends SheetEntry {
   category: string;
   prerequisiteLevel: number;
+  abilityIncreases?: [AbilityKey | "", AbilityKey | ""];
 }
 
 export interface SpecialAbilityEntry extends SheetEntry {
@@ -316,9 +337,13 @@ export interface EquipmentEffectState {
 export interface EquipmentDerivedStats {
   armorClass: number;
   armorBase: number;
-  armorCategory: ArmorCategory;
+  armorCategory: ArmorMethod;
   armorMaxDex: number;
   armorDexterity: number;
+  armorSource?: string;
+  armorAbilityBonus: number;
+  armorModifiers: { name: string; delta: number }[];
+  shieldActive: boolean;
   speed: number;
   proficiencyBonus: number;
   initiative: number;
@@ -342,10 +367,14 @@ export interface SpellEntry extends SheetEntry {
 
 export interface ClassSelection {
   id: string;
+  customClassName?: string;
+  customSubclassName?: string;
   classResourceId: string;
+  classPackId?: string;
   level: number;
   subclassId: string;
-  storedCasting?: { classResourceId: string; source: SpellSource }[];
+  subclassPackId?: string;
+  storedCasting?: { classResourceId: string; classPackId?: string; source: SpellSource }[];
 }
 
 export interface HitDiePool {
@@ -436,8 +465,11 @@ export interface CharacterData {
   };
   origin: {
     raceResourceId: string;
+    racePackId?: string;
+    customSubraceName?: string;
     subraceId: string;
     backgroundResourceId: string;
+    backgroundPackId?: string;
   };
   classes: ClassSelection[];
   abilities: Record<AbilityKey, number>;
@@ -446,13 +478,14 @@ export interface CharacterData {
   skills: Record<SkillKey, RollAdjustment>;
   combat: {
     armorClass: number;
-    armorCategory: ArmorCategory;
+    armorCategory: ArmorMethod;
     armorMaxDex: number;
     armorClassAdjustment: BonusAdjustment;
     speed: number;
     speedOverride?: boolean;
     initiative: RollAdjustment;
     proficiencyBonus: number;
+    proficiencyBonusOverride?: boolean;
     proficiencyBonusAdjustment: BonusAdjustment;
     inspiration: boolean;
     hp: {
@@ -489,6 +522,7 @@ export interface CharacterData {
   currency: { cp: number; sp: number; ep: number; gp: number; pp: number };
   ledger: {
     startingWealthGp: number;
+    purseAdjustmentGp?: number;
     transactions: Transaction[];
   };
   biography: {

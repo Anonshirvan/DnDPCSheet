@@ -4,7 +4,7 @@ You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
 Modified 2026-12-26 for PCSheet 0.9.0-beta.5. */
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { SheetEntry } from "../types";
 import { Icon } from "./icons";
 import type { IconName } from "./icons";
@@ -18,6 +18,8 @@ export function Field({
   type = "text",
   min,
   max,
+  step,
+  commitOnBlur = false,
 }: {
   value: string | number;
   editing: boolean;
@@ -27,18 +29,31 @@ export function Field({
   type?: "text" | "number";
   min?: number;
   max?: number;
+  step?: number;
+  commitOnBlur?: boolean;
 }) {
+  const [draft, setDraft] = useState<string | null>(null);
   return (
     <input
       className={`field ${className}`}
       aria-label={label}
       title={label}
       type={type}
-      value={value}
+      value={draft ?? value}
       min={min}
       max={max}
+      step={step}
       disabled={!editing}
-      onChange={(event) => onChange(event.target.value)}
+      onChange={(event) => commitOnBlur ? setDraft(event.target.value) : onChange(event.target.value)}
+      onBlur={commitOnBlur ? event => {
+        if (draft !== null && draft !== "" && event.currentTarget.validity.valid && Number(draft) !== value)
+          onChange(draft);
+        setDraft(null);
+      } : undefined}
+      onKeyDown={commitOnBlur ? event => {
+        if (event.key === "Enter") event.currentTarget.blur();
+        if (event.key === "Escape") setDraft(null);
+      } : undefined}
     />
   );
 }
@@ -125,7 +140,7 @@ export function ToolbarButton({
   disabled = false,
 }: {
   icon: IconName;
-  children: ReactNode;
+  children: string;
   onClick: () => void;
   primary?: boolean;
   danger?: boolean;
@@ -134,6 +149,8 @@ export function ToolbarButton({
   return (
     <button
       className={`toolbar-button ${primary ? "primary" : ""} ${danger ? "danger" : ""}`}
+      aria-label={children}
+      title={children}
       type="button"
       onClick={onClick}
       disabled={disabled}
@@ -179,12 +196,14 @@ export function EntryCard({
   onUpdate,
   onDelete,
   badge,
+  children,
 }: {
   entry: SheetEntry;
   editing: boolean;
   onUpdate: (next: SheetEntry) => void;
   onDelete: () => void;
   badge?: string;
+  children?: ReactNode;
 }) {
   return (
     <article className="entry-card">
@@ -219,15 +238,23 @@ export function EntryCard({
           )}
         </div>
       </div>
+      {children}
       <details className="entry-description">
-        <summary>简介</summary>
-        <TextArea
-          value={entry.description}
-          editing={editing}
-          label="描述"
-          rows={3}
-          onChange={(description) => onUpdate({ ...entry, description })}
-        />
+        <summary>
+          {entry.description ? "查看详情" : editing ? "补充说明" : "来源未提供说明"}
+          {entry.description && <span>{entry.description.replace(/^[^\n]*[A-Za-z][^\n]*\n/, "").trim() || entry.description}</span>}
+        </summary>
+        {editing ? (
+          <TextArea
+            value={entry.description}
+            editing
+            label="描述"
+            rows={6}
+            onChange={(description) => onUpdate({ ...entry, description })}
+          />
+        ) : (
+          <div className="entry-body">{entry.description}</div>
+        )}
       </details>
     </article>
   );

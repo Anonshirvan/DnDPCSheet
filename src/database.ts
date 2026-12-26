@@ -4,7 +4,6 @@ You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
 Modified 2026-12-26 for PCSheet 0.9.0-beta.5. */
-import { localEdition } from "./edition";
 
 export const REVISION_STORE = "characterRevisions";
 export const HEAD_STORE = "characterRevisionHeads";
@@ -20,7 +19,7 @@ export function requestResult<T>(request: IDBRequest<T>): Promise<T> {
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(localEdition ? "pcsheet" : "pcsheet-public", 3);
+    const request = indexedDB.open("pcsheet-public", 3);
     let blocked = false;
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -89,14 +88,19 @@ export function advanceVersion(tx: IDBTransaction) {
   tx.addEventListener("complete", () => { expectedVersion = next; });
 }
 
-export function guardedWrite<T>(stores: string[], run: (tx: IDBTransaction) => Promise<T>) {
+export function guardedWrite<T>(
+  stores: string[],
+  run: (tx: IDBTransaction) => Promise<T>,
+  didWrite: (result: T) => boolean = () => true,
+) {
   return withTransaction(stores, "readwrite", async tx => {
     const version = await requestResult(tx.objectStore(SHEET_STORE).get(versionKey));
     if (version !== expectedVersion) {
       window.dispatchEvent(new Event(conflictEvent));
       throw new Error("其他页面已更新数据，本页未覆盖新版本。请导出草稿后重新载入。");
     }
-    advanceVersion(tx);
-    return run(tx);
+    const result = await run(tx);
+    if (didWrite(result)) advanceVersion(tx);
+    return result;
   });
 }

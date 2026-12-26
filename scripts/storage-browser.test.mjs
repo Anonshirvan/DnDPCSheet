@@ -138,12 +138,13 @@ await withChrome(async ({ command, evaluate, waitFor, socket }) => {
   await check('!document.querySelector("dialog[open]")');
   await check('JSON.stringify(await library()).length < 100');
   await until('!!window.PCSheetResources');
-  assert.equal(await run('return PCSheetResources.listPacks().length'), 2);
+  assert.equal(await run('return PCSheetResources.listPacks().length'), 0);
   await checkUsage({ command, run, action, click, check, until, reload, url, helpers });
   await click("编辑");
   await action('rename("甲")');
   await until('(await character()).identity.name === "甲"');
   await click("导出");
+  await click("JSON 存档");
   await action('window.archive = download; rename("乙")');
   await until('(await character()).identity.name === "乙"');
   await action('upload(0, JSON.stringify({app:"PCSheet",character:{schema:"pcsheet.character/v9"}}))');
@@ -172,8 +173,11 @@ await withChrome(async ({ command, evaluate, waitFor, socket }) => {
 
   await run("await seed(99)");
   await click("编辑");
+  await action('rename("历史99")');
   await click("完成编辑");
   await check('(await historyRows()).length === 100');
+  await click("编辑");
+  await action('rename("还未提交的更改")');
   await click("历史版本");
   await until('document.querySelectorAll(".history-select").length === 100');
   await check('document.querySelectorAll(".history-tree > li").length === 1');
@@ -199,47 +203,10 @@ await withChrome(async ({ command, evaluate, waitFor, socket }) => {
     localStorage["pcsheet.character.v9"] = "{old";
     await dbTask(s => s.clear())`);
   await reload();
-  await check('PCSheetResources.listPacks().length===2 && PCSheetResources.listPacks().every(p=>p.enabled)');
-  await check('!document.querySelector(".library-prompt")');
+  await check('!PCSheetResources.listPacks().length && !!document.querySelector(".library-prompt")');
   await check('(await indexedDB.databases()).some(db=>db.name==="pcsheet-public")');
   await check('!(await indexedDB.databases()).some(db=>db.name==="pcsheet")');
-  await check('document.querySelector("#license-notices").textContent.includes("creativecommons.org/licenses/by/4.0/legalcode")');
-  const built = await run('return PCSheetResources.exportPacks()');
-  assert.deepEqual(built.map(p=>p.id), ["pcsheet-srd-2024","pcsheet-srd-2014"]);
-  for (const p of built) {
-    assert.equal(p.entries.filter(e=>e.type==="class").length,12);
-    assert.equal(p.entries.filter(e=>e.type==="spell").length,p.id.endsWith("2024")?339:319);
-  }
-  await click("编辑");
-  await click("角色");
-  await check('document.querySelector(".class-selector-row select").options.length===13');
-  await action('const f=document.querySelector(".class-selector-row select");f.value="pcsheet-srd-2024-class-wizard";f.dispatchEvent(new Event("change",{bubbles:true}))');
-  await until('(await character()).spellSources.some(s=>s.ability==="int")');
-  await click("完成编辑");
-  await click("资源");
-  await check('document.querySelectorAll(".builtin").length===2 && !document.querySelector(".builtin .danger")');
-  await action('document.querySelector(".builtin .pack-toggle").click()');
-  await until('!(await library()).srdEnabled[0]');
-  await reload();
-  await check('!PCSheetResources.listPacks()[0].enabled && PCSheetResources.listPacks()[1].enabled');
-  const oldPack = {schema:"pcsheet.resources/v2",id:"old-pack",name:"自制职业",version:"1",enabled:true,
-    entries:[{type:"class",id:"old-class",name:"先驱",data:{classKey:"old",features:[],ruleset:"5e2014"}}]};
-  await run('await dbTask(s=>s.put({coreEnabled:false,external:['+JSON.stringify(oldPack)+']},"pcsheet.resources.v2"))');
-  await reload();
-  await check('PCSheetResources.listPacks()[0].enabled && !PCSheetResources.listPacks()[1].enabled && PCSheetResources.listPacks()[2].id==="old-pack"');
-  await check('(await character()).classes[0].classResourceId==="pcsheet-srd-2024-class-wizard"');
-  await run('await dbTask(s=>s.put({coreEnabled:false,external:[]},"pcsheet.resources.v2"))');
-  await reload();
-  await check('PCSheetResources.listPacks().every(p=>p.enabled)');
-  await click("资源");
-  for(let i=0;i<2;i++){
-    await action('document.querySelector(".builtin.enabled .pack-toggle").click()');
-    await until('!(await library()).srdEnabled['+i+']');
-  }
-  await reload();
-  await check('!!document.querySelector(".library-prompt") && !(await library()).external.length');
   await click("打开书库");
-  console.log("PASS 公开版双 SRD、法师建卡、独立启停、旧版书库升级与隔离");
 
   for (const year of [2014, 2024]) {
     const raw = readPack(year);
@@ -247,10 +214,10 @@ await withChrome(async ({ command, evaluate, waitFor, socket }) => {
     const classes = pack.entries.filter(e => e.type === "class");
     const load = () => action("upload(1, " + JSON.stringify(raw) + ")");
     await load();
-    await until("PCSheetResources.listPacks().slice(2).length === 1");
+    await until("PCSheetResources.listPacks().length === 1");
     await load();
     await reload();
-    const list = await run("return PCSheetResources.listPacks().slice(2)");
+    const list = await run("return PCSheetResources.listPacks()");
     assert.equal(list.length, 1);
     assert.equal(list[0].id, pack.id);
     assert.equal(list[0].entries, pack.entries.length);
@@ -270,30 +237,29 @@ await withChrome(async ({ command, evaluate, waitFor, socket }) => {
     await until('!!(await character()).classes[0].classResourceId');
     await click("完成编辑");
     await click("资源");
-    await check('document.querySelectorAll(".builtin").length === 2');
-    await action('document.querySelector(".pack-card:not(.builtin) .pack-toggle").click()');
-    await until('!PCSheetResources.listPacks().slice(2)[0].enabled');
+    await action('document.querySelector(".pack-card .pack-toggle").click()');
+    await until('!PCSheetResources.listPacks()[0].enabled');
     await reload();
     await click("角色");
     await check(classSelect + ".options.length === 1");
     await click("资源");
-    await action('document.querySelector(".pack-card:not(.builtin) .pack-toggle").click()');
-    await until('PCSheetResources.listPacks().slice(2)[0].enabled');
+    await action('document.querySelector(".pack-card .pack-toggle").click()');
+    await until('PCSheetResources.listPacks()[0].enabled');
     await click("角色");
     await check(classSelect + ".value === (await character()).classes[0].classResourceId");
     await click("资源");
     await action('document.querySelector(".pack-card .danger").click()');
-    await until("!PCSheetResources.listPacks().slice(2).length");
+    await until("!PCSheetResources.listPacks().length");
     await reload();
-    await check('!(await library()).external.length && !PCSheetResources.listPacks().slice(2).length');
+    await check('!(await library()).external.length && !PCSheetResources.listPacks().length');
     console.log("PASS", year, pack.entries.length, "条，单独导入、重复导入、职业选择、停用、启用、删除和重载");
   }
 
   const files = [readPack(2024), readPack(2014)].map(s => JSON.stringify(s)).join(",");
   await action('window.abortKey="pcsheet.resources.v2"; upload(1,' + files + ')');
-  await check('!PCSheetResources.listPacks().slice(2).length && !(await library()).external.length');
+  await check('!PCSheetResources.listPacks().length && !(await library()).external.length');
   await action('abortKey=""; upload(1,' + files + ')');
-  await until("PCSheetResources.listPacks().slice(2).length === 2");
+  await until("PCSheetResources.listPacks().length === 2");
   await click("编辑");
   await action("await portrait()");
   await until('(await character()).identity.portrait.length > 3300000');
@@ -304,9 +270,9 @@ await withChrome(async ({ command, evaluate, waitFor, socket }) => {
   const backup = await run("return await download.text()");
   await run("await dbTask(s => s.delete('pcsheet.resources.v2'))");
   await reload();
-  await check("!PCSheetResources.listPacks().slice(2).length");
+  await check("!PCSheetResources.listPacks().length");
   await action("upload(1, " + JSON.stringify(backup) + ")");
-  await until("PCSheetResources.listPacks().slice(2).length === 2");
+  await until("PCSheetResources.listPacks().length === 2");
   await reload();
   assert.deepEqual(await run("return PCSheetResources.exportPacks()"), JSON.parse(backup).packs);
   console.log("PASS 双包导入、事务回滚、大头像、书库备份和还原");

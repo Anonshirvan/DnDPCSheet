@@ -21,12 +21,12 @@ for (const ruleset of ["5e2014", "5e2024"] as const) {
   assert.throws(() => readCharacter({ schema: character.schema }));
 }
 
-const core = { schema: RESOURCE_SCHEMA, id: "core", name: "内置", enabled: true, version: "1", entries: [] };
+const core = { schema: RESOURCE_SCHEMA, id: "core", name: "基础书", enabled: true, version: "1", entries: [] };
 const external = { ...core, id: "user", name: "个人", enabled: false };
-const library = { schema: LIBRARY_SCHEMA, packs: [{ ...core, name: "过期", enabled: false }, external] };
-const merged = mergePacks([core], readResourceFiles([library]), core.id);
-assert.deepEqual(merged.map((p) => [p.name, p.enabled]), [["内置", false], ["个人", false]]);
-assert.deepEqual(mergePacks(merged, readResourceFiles([library]), core.id), merged);
+const library = { schema: LIBRARY_SCHEMA, packs: [{ ...core, name: "更新版", enabled: false }, external] };
+const merged = mergePacks([core], readResourceFiles([library]));
+assert.deepEqual(merged.map((p) => [p.name, p.enabled]), [["更新版", false], ["个人", false]]);
+assert.deepEqual(mergePacks(merged, readResourceFiles([library])), merged);
 assert.deepEqual(mergePacks([], [external]), [external]);
 assert.deepEqual(mergePacks([external], [{ ...external, name: "新版" }])[0].name, "新版");
 assert.equal(readResourceFiles([external])[0].id, "user");

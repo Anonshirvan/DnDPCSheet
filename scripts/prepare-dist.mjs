@@ -20,11 +20,9 @@ if (!source.includes(version) || !source.includes('id="license-notices"') ||
 if (/\.resources\.json/.test(source) || html.length > 800_000) {
   throw new Error("公开版出现内置资源标记或超出单文件体积上限");
 }
-if (!source.includes("SRD 5.2.1") || !source.includes("SRD 5.1") || !source.includes("creativecommons.org/licenses/by/4.0/legalcode"))
-  throw new Error("缺少 SRD 署名或许可");
 const pinned = new Map([
   ["LICENSE", "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"],
-  ["NOTICE", "91c810c967cfd51253bc9a3066484b0d2e2fc75f8aa1fbc14bea984406b0dae5"],
+  ["NOTICE", "39e1eadd7bd67f6cf9c502404f25f293e41d12828c0395ae25d7db89659b9d6e"],
 ]);
 const notices = source.match(/<script type="text\/plain" id="license-notices">([\s\S]*?)<\/script>/)?.[1];
 for (const file of [...pinned.keys(), "node_modules/react/LICENSE", "node_modules/react-dom/LICENSE", "node_modules/scheduler/LICENSE"]) {

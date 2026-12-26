@@ -40,12 +40,21 @@ function feature(item: Fields, path: string) {
   if (!Number.isSafeInteger(item.level)) invalid(path + ".level");
   for (const key of ["description", "source"])
     if (item[key] !== undefined && typeof item[key] !== "string") invalid(path + "." + key);
+  if (item.spells !== undefined) names(item.spells, path + ".spells");
   if (item.spellcasting !== undefined) {
     const casting = object(item.spellcasting, path + ".spellcasting");
     if (!["pact", "full", "half-up", "half-down", "third-down"].includes(String(casting.mode)))
       invalid(path + ".spellcasting.mode");
     if (!["str", "dex", "con", "int", "wis", "cha"].includes(String(casting.ability)))
       invalid(path + ".spellcasting.ability");
+    for (const key of ["cantripsKnown", "spellsKnown", "preparedSpells"]) {
+      const table = casting[key];
+      if (table !== undefined && (!Array.isArray(table) ||
+          !table.every(value => Number.isSafeInteger(value) && value >= 0)))
+        invalid(path + ".spellcasting." + key);
+    }
+    if (casting.preparation !== undefined && casting.preparation !== "ability-plus-level" &&
+        casting.preparation !== "ability-plus-half-level") invalid(path + ".spellcasting.preparation");
     if (casting.spellListClassNames !== undefined)
       names(casting.spellListClassNames, path + ".spellcasting.spellListClassNames");
   }
@@ -75,7 +84,13 @@ export function validateResourceData(type: string, input: unknown, path: string)
     if (data.ruleset !== "5e2024" && data.ruleset !== "5e2014") invalid(path + ".ruleset");
   }
   list(data.features, path + ".features", feature);
+  if (type === "class" && data.savingThrows !== undefined &&
+      (!Array.isArray(data.savingThrows) ||
+       !data.savingThrows.every(key => ["str", "dex", "con", "int", "wis", "cha"].includes(key))))
+    invalid(path + ".savingThrows");
+  if (data.weaponProficiencies !== undefined) names(data.weaponProficiencies, path + ".weaponProficiencies");
   list(data.subraces, path + ".subraces", (sub, key) => {
+    if (sub.weaponProficiencies !== undefined) names(sub.weaponProficiencies, key + ".weaponProficiencies");
     text(sub.id, key + ".id");
     text(sub.name, key + ".name");
     if (!Array.isArray(sub.features)) invalid(key + ".features");

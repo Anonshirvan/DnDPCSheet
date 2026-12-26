@@ -6,6 +6,7 @@ There is NO WARRANTY. See LICENSE for details.
 Modified 2026-12-26 for PCSheet 0.9.0-beta.5. */
 import { PageTitle, Panel, EmptyState, AddEntryButton, EntryCard } from "../primitives";
 import { featCategoryMeta } from "../meta";
+import { abilityMeta } from "../../data";
 import { compareSheetEntries } from "../../sheet";
 import type { SpecialAbilityGrantDefinition, FeatEntry, SpecialAbilityEntry, SheetEntry } from "../../types";
 import type { SheetViewModel } from "../view-model";
@@ -14,13 +15,15 @@ export function FeaturesPage({ sheet }: { sheet: SheetViewModel }) {
   const {
     character,
     editing,
+    scores,
+    totalLevel,
+    cappedFeats,
     mutate,
     setModalType,
     setPendingFeatureSectionRef,
     setPendingFeatCategory,
     setPendingSpecialAbilityGrant,
-    selectedRace,
-    selectedSubrace,
+    raceDisplay,
     selectedBackground,
     classSummary,
     raceGrantedFeatures,
@@ -34,7 +37,7 @@ export function FeaturesPage({ sheet }: { sheet: SheetViewModel }) {
       .map((entry, index) => ({ entry, index }))
       .filter(({ entry }) =>
         sectionRef === "other"
-          ? !entry.sectionRef || entry.sectionRef === "other"
+          ? entry.sectionRef !== "race" && !character.classes.some(item => item.id === entry.sectionRef)
           : entry.sectionRef === sectionRef,
       )
       .sort((a, b) => compareSheetEntries(a.entry, b.entry));
@@ -149,7 +152,43 @@ export function FeaturesPage({ sheet }: { sheet: SheetViewModel }) {
                     draft.feats.splice(index, 1);
                   })
                 }
-              />
+              >
+                {entry.abilityIncreases && (
+                  <div className="feat-increases">
+                    {entry.abilityIncreases.map((choice, slot) => (
+                      <label key={slot}>
+                        +1
+                        <select
+                          aria-label={entry.name + " 第" + (slot + 1) + "点"}
+                          disabled={!editing}
+                          value={choice}
+                          onChange={event => {
+                            const key = abilityMeta.find(item => item.key === event.currentTarget.value)?.key;
+                            mutate(draft => {
+                              const choices = draft.feats[index].abilityIncreases;
+                              if (choices) choices[slot] = key ?? "";
+                            });
+                          }}
+                        >
+                          <option value="">选属性</option>
+                          {abilityMeta.map(({ key, label }) => (
+                            <option key={key} value={key} disabled={key !== choice && scores[key] >= 20}>
+                              {label} {scores[key]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ))}
+                    <small>
+                      {totalLevel < entry.prerequisiteLevel
+                        ? "达到 " + entry.prerequisiteLevel + " 级后生效"
+                        : cappedFeats.has(entry.id)
+                          ? "超出 20 的加值未生效，请重选属性"
+                          : "同一属性可选两次，最高 20"}
+                    </small>
+                  </div>
+                )}
+              </EntryCard>
             ))
           ) : (
             !autoEntries.length && <EmptyState>尚未选择{category}。</EmptyState>
@@ -219,11 +258,10 @@ export function FeaturesPage({ sheet }: { sheet: SheetViewModel }) {
     <>
       <PageTitle eyebrow="第三页 · 能力编目" title="特性与专长" />
       <Panel
-        title={`${selectedRace?.name || "种族"}${selectedSubrace ? ` · ${selectedSubrace.name}` : ""}特性`}
+        title={`${raceDisplay}特性`}
         icon="spark"
         action={
-          editing &&
-          selectedRace && (
+          editing && (
             <AddEntryButton
               label="向种族栏目添加特性"
               onClick={() => openFeatureModal("race")}
@@ -256,16 +294,15 @@ export function FeaturesPage({ sheet }: { sheet: SheetViewModel }) {
           </div>
         </Panel>
       )}
-      {classSummary.map(({ selection, resource, subclass }) => (
+      {classSummary.map(({ selection, className, subclassName }) => (
         <Panel
           key={selection.id}
-          title={`${resource?.name || "未选择职业"}${subclass ? ` · ${subclass.name}` : ""}特性`}
+          title={`${className}${subclassName ? ` · ${subclassName}` : ""}特性`}
           icon="book"
           action={
-            editing &&
-            resource && (
+            editing && (
               <AddEntryButton
-                label={`向${resource.name}栏目添加特性`}
+                label={`向${className}栏目添加特性`}
                 onClick={() => openFeatureModal(selection.id)}
               />
             )

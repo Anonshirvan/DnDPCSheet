@@ -17,6 +17,7 @@ export function AdjustmentModal({
   baseEditable = false,
   adjustment,
   allowProficiency,
+  automaticProficiency,
   allowPbVariable = true,
   variables,
   onClose,
@@ -28,6 +29,7 @@ export function AdjustmentModal({
   baseEditable?: boolean;
   adjustment: BonusAdjustment | RollAdjustment;
   allowProficiency: boolean;
+  automaticProficiency?: number;
   allowPbVariable?: boolean;
   variables: FormulaVariables;
   onClose: () => void;
@@ -39,9 +41,12 @@ export function AdjustmentModal({
   const [base, setBase] = useState(baseValue);
   const [bonus, setBonus] = useState(Number(adjustment.bonus || 0));
   const [formula, setFormula] = useState(adjustment.formula || "");
-  const [proficiency, setProficiency] = useState<ProficiencyLevel>(
-    "proficiency" in adjustment ? adjustment.proficiency : 0,
-  );
+  const [proficiency, setProficiency] = useState<ProficiencyLevel | "auto">(() => {
+    if (!("proficiency" in adjustment)) return 0;
+    if (automaticProficiency !== undefined && !adjustment.proficiencyOverride && !adjustment.proficiency)
+      return "auto";
+    return adjustment.proficiency;
+  });
   let formulaValue = 0;
   let error = "";
   try {
@@ -51,8 +56,9 @@ export function AdjustmentModal({
   } catch (caught) {
     error = caught instanceof Error ? caught.message : "公式无效";
   }
+  const effectiveProficiency = proficiency === "auto" ? automaticProficiency ?? 0 : proficiency;
   const proficiencyValue = allowProficiency
-    ? Math.floor(variables.pb * proficiency)
+    ? Math.floor(variables.pb * effectiveProficiency)
     : 0;
   const total = base + proficiencyValue + bonus + formulaValue;
   const variableLabels: Array<[keyof FormulaVariables, string]> = [
@@ -106,9 +112,12 @@ export function AdjustmentModal({
               <select
                 value={proficiency}
                 onChange={(event) =>
-                  setProficiency(Number(event.target.value) as ProficiencyLevel)
+                  setProficiency(event.target.value === "auto" ? "auto" : Number(event.target.value) as ProficiencyLevel)
                 }
               >
+                {automaticProficiency !== undefined && (
+                  <option value="auto">自动（{automaticProficiency ? "首职授予熟练" : "首职未授予"}）</option>
+                )}
                 <option value={0}>无</option>
                 <option value={0.5}>半熟练（½ PB）</option>
                 <option value={1}>熟练（PB）</option>
@@ -165,7 +174,11 @@ export function AdjustmentModal({
             onClick={() =>
               onSave(
                 allowProficiency
-                  ? { proficiency, bonus, formula }
+                  ? {
+                      proficiency: proficiency === "auto" ? 0 : proficiency,
+                      ...(automaticProficiency !== undefined && proficiency !== "auto" && { proficiencyOverride: true }),
+                      bonus, formula,
+                    }
                   : { bonus, formula },
                 base,
               )

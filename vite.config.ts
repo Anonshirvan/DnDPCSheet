@@ -16,7 +16,7 @@ function singleFileBundle(): Plugin {
       const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
       const notices = [
         "PCSheet · Copyright (C) 2026 PCSheet contributors",
-        "GPL covers original code and documentation. Adapted SRD data is CC BY 4.0.",
+        "GPL covers original code and documentation. Imported books are subject to their own terms.",
         "GNU General Public License version 3 only · GPL-3.0-only",
         "There is NO WARRANTY.",
         "LICENSE", read("./LICENSE"), "NOTICE", read("./NOTICE"),

@@ -5,7 +5,7 @@ License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
 Modified 2026-12-26 for PCSheet 0.9.0-beta.7. */
 import assert from "node:assert/strict";
-import { createDefaultCharacter, normalizeCharacter } from "../src/data";
+import { createDefaultCharacter, normalizeCharacter, originSpeed } from "../src/data";
 import {
   calculateMaxHp,
   coinWeight,
@@ -424,16 +424,15 @@ assert.equal(hitDiceRecoveredOnLongRest("5e2024", 5), 5);
 
   for (const year of ["2014","2024"] as const) {
     const pc = createDefaultCharacter(year==="2014" ? "5e2014" : "5e2024");
-    const prefix = "pcsheet-srd-" + year + "-";
-    pc.classes[0].classResourceId = prefix+"class-wizard";
+    const classes = ["wizard"];
     pc.inventory = [
-      { ...itemBase, id:"gs", name:"巨剑", resourceId:prefix+"item-greatsword", weaponEffect:weapon({damage:"2d6"}) },
-      { ...itemBase, id:"dart", name:"飞镖", resourceId:prefix+"item-dart", weaponEffect:weapon({damage:"1d4",ranged:true,finesse:true}) },
+      { ...itemBase, id:"gs", name:"巨剑", resourceId:"item-greatsword", weaponEffect:weapon({weaponKey:"greatsword",damage:"2d6"}) },
+      { ...itemBase, id:"dart", name:"飞镖", resourceId:"item-dart", weaponEffect:weapon({weaponKey:"dart",damage:"1d4",ranged:true,finesse:true}) },
     ];
     const ctx = {...context,abilityModifiers:{...context.abilityModifiers,dex:0}};
-    const attack = () => derivedWeaponAttacks(normalizeCharacter(pc),ctx);
+    const attack = () => derivedWeaponAttacks(normalizeCharacter(pc),ctx,classes);
     assert.equal(attack()[0].bonus,3);
-    pc.inventory[0].resourceId="pcsheet-srd-"+(year==="2014"?"2024":"2014")+"-item-greatsword";
+    pc.inventory[0].resourceId="other-book-weapon";
     assert.equal(attack()[0].bonus,3);
     const external=structuredClone(pc);
     external.classes[0].classResourceId="custom";
@@ -448,7 +447,7 @@ assert.equal(hitDiceRecoveredOnLongRest("5e2024", 5), 5);
     assert.equal(attack()[1].bonus,2);
     assert.equal(attack()[1].damage,"1d4");
     delete pc.inventory[0].weaponProficient;
-    pc.classes.push({...pc.classes[0],id:"fighter",classResourceId:prefix+"class-fighter"});
+    classes.push("fighter");
     assert.equal(attack()[0].bonus,5);
     pc.inventory[0].weaponProficient=false;
     assert.equal(attack()[0].bonus,3);
@@ -721,22 +720,12 @@ for (const prepared of [false,true]) {
 }
 {
   const pc=createDefaultCharacter();
-  pc.origin.raceResourceId="pcsheet-srd-2024-race-goliath";
-  assert.equal(inventoryWeightSummary(pc).capacity,300);
-  assert.equal(normalizeCharacter(pc).combat.speed,35);
+  assert.equal(inventoryWeightSummary(pc, true).capacity,300);
+  assert.equal(inventoryWeightSummary(pc).capacity,150);
+  assert.equal(originSpeed(25),25);
+  assert.equal(originSpeed(30,35),35);
   pc.combat.speedOverride=true;
   assert.equal(normalizeCharacter(pc).combat.speed,30);
-  pc.ruleset="5e2014";
-  assert.equal(inventoryWeightSummary(pc).capacity,150);
-  delete pc.combat.speedOverride;
-  for (const race of ["halfling","gnome","dwarf"]) {
-    pc.origin.raceResourceId="pcsheet-srd-2014-race-"+race;
-    assert.equal(normalizeCharacter(pc).combat.speed,25);
-  }
-  pc.ruleset="5e2024";
-  pc.origin.raceResourceId="pcsheet-srd-2024-race-elf";
-  pc.origin.subraceId="srd-24-elf-wood-elf";
-  assert.equal(normalizeCharacter(pc).combat.speed,35);
 }
 {
   const pc=createDefaultCharacter();

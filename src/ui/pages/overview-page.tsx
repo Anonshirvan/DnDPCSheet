@@ -31,15 +31,19 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
     equipmentTargetActive,
     equippedArmorActive,
     counterContext,
+    activeCounters,
     abilityMod,
+    scores,
     checkValue,
     saveValue,
+    effectiveSaveAdjustment,
     skillValue,
     effectiveSkillAdjustment,
     weaponAttacks,
     sharedSlotMax,
     hasDawnRecovery,
-    selectedSubrace,
+    automaticSpeed,
+    followOriginSpeed,
     selectedBackground,
     backgroundGrantedSkills,
     raceDisplay,
@@ -92,7 +96,6 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
           <p>
             <span>
               {raceDisplay}
-              {selectedSubrace ? ` · ${selectedSubrace.name}` : ""}
             </span>
             <i>·</i>
             <span>{classDisplay}</span>
@@ -130,7 +133,7 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
           <button
             className={`derived-value ${equippedArmorActive || equipmentTargetActive("armorClass") || character.combat.armorClassAdjustment.bonus || character.combat.armorClassAdjustment.formula ? "adjusted" : ""}`}
             type="button"
-            disabled={!editing}
+            title="查看护甲等级计算"
             onClick={() => setAdjustmentTarget({ kind: "armorClass" })}
           >
             {armorClass}
@@ -148,17 +151,18 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
             {signed(initiative)}
           </button>
         </div>
-        <div>
+        <div className="speed-stat">
           <Icon name="speed" />
-          <span>速度</span>
+          <span>{editing ? "基础速度" : "速度"}</span>
           <Field
             type="number"
+            min={0}
             value={editing ? character.combat.speed : equipmentStats.speed}
             editing={editing}
             label="速度"
             onChange={(value) =>
               mutate((draft) => {
-                draft.combat.speed = Number(value);
+                draft.combat.speed = Math.max(0, Number(value));
                 draft.combat.speedOverride = true;
               })
             }
@@ -167,6 +171,12 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
             {editing && equipmentStats.speed !== character.combat.speed
               ? `最终 ${equipmentStats.speed} 尺`
               : "尺"}
+            {editing && character.combat.speedOverride ? (
+              <button type="button" className="text-button" onClick={followOriginSpeed}
+                title={automaticSpeed === undefined ? "来源恢复后自动跟随" : "恢复至 " + automaticSpeed + " 尺"}>
+                恢复跟随
+              </button>
+            ) : editing && (automaticSpeed === undefined ? " · 来源不可用" : sheet.selectedRace ? " · 跟随种族" : " · 默认")}
           </small>
         </div>
         <div>
@@ -192,7 +202,10 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
           <div className="ability-grid">
             {abilityMeta.map((ability) => {
               const check = character.checks[ability.key];
-              const save = character.saves[ability.key];
+              const save = effectiveSaveAdjustment(ability.key);
+              const fromClass = save.proficiency && !character.saves[ability.key].proficiency;
+              const base = character.abilities[ability.key];
+              const score = scores[ability.key];
               return (
                 <div className="ability-card" key={ability.key}>
                   <span>
@@ -204,15 +217,21 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                     type="number"
                     min={1}
                     max={30}
-                    value={character.abilities[ability.key]}
+                    value={editing ? base : score}
+                    commitOnBlur={ability.key === "con"}
                     editing={editing}
-                    label={`${ability.label}属性值`}
+                    label={ability.label + (editing && score !== base ? "基础值" : "属性值")}
                     onChange={(value) =>
                       mutate((draft) => {
                         draft.abilities[ability.key] = Number(value);
                       })
                     }
                   />
+                  {score !== base && (
+                    <small className="ability-increase">
+                      {editing ? "基础 " + base + " + 专长 " + (score - base) + " = " + score : "含专长 +" + (score - base)}
+                    </small>
+                  )}
                   <div className="ability-rolls">
                     <button
                       className={`save-chip ${check.proficiency ? "proficient" : ""} ${check.bonus || check.formula ? "adjusted" : ""}`}
@@ -226,6 +245,7 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                     </button>
                     <button
                       className={`save-chip ${save.proficiency ? "proficient" : ""} ${save.bonus || save.formula ? "adjusted" : ""}`}
+                      title={fromClass ? "首个职业授予豁免熟练" : undefined}
                       type="button"
                       disabled={!editing}
                       onClick={() =>
@@ -262,11 +282,13 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                 <Field
                   type="number"
                   value={character.combat.hp.current}
+                  min={0}
+                  max={maxHp}
                   editing
                   label="当前生命值"
                   onChange={(value) =>
                     mutate((draft) => {
-                      draft.combat.hp.current = Number(value);
+                      draft.combat.hp.current = Math.max(0, Math.min(maxHp, Number(value)));
                     })
                   }
                 />
@@ -480,7 +502,7 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
             }
           >
             <div className="counter-list">
-              {character.counters.map((counter) => {
+              {activeCounters.map((counter) => {
                 const maximum = counterMaximum(counter, counterContext);
                 const current = Math.max(0, Math.min(maximum, counter.current));
                 const recoveryText = counter.recoveries.length
@@ -553,7 +575,7 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                   </div>
                 );
               })}
-              {!character.counters.length && (
+              {!activeCounters.length && (
                 <EmptyState>尚未记录次数资源。</EmptyState>
               )}
             </div>
@@ -597,6 +619,7 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                     draft.counters,
                     ["shortRest"],
                     counterContext,
+                    activeCounters,
                   );
                   for (const source of draft.spellSources)
                     if (source.kind === "pact")
@@ -642,6 +665,7 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                     draft.counters,
                     ["shortRest", "longRest"],
                     counterContext,
+                    activeCounters,
                   );
                   for (const source of draft.spellSources) {
                     if (source.kind === "pact")
@@ -654,7 +678,7 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                     ["shortRest", "longRest"],
                   );
                 });
-                notify("长休完成：生命、生命骰、法术位与长休资源已恢复");
+                notify(hasDawnRecovery ? "长休完成。若已到黎明，请另点「黎明恢复」。" : "长休完成，生命、生命骰、法术位与休息资源已结算");
               }}
             >
               <Icon name="moon" />
@@ -669,13 +693,14 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                       draft.counters,
                       ["dawn"],
                       counterContext,
+                      activeCounters,
                     );
                     draft.spellSources = recoverSpellFreeUses(
                       draft.spellSources,
                       ["dawn"],
                     );
                   });
-                  notify("黎明恢复已结算");
+                  notify("已结算黎明恢复，未触发休息");
                 }}
               >
                 <Icon name="sun" />
@@ -683,9 +708,13 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
               </button>
             )}
           </div>
+          {hasDawnRecovery && (
+            <p className="rest-note">长休结算短休和长休资源。游戏中到了黎明，再点「黎明恢复」，仅结算标有黎明的次数和免费施法。</p>
+          )}
         </div>
         <Panel title="技能" icon="spark" className="skills-panel">
           <div className="skill-legend">
+            {editing && <span>点技能切换熟练，点数值调整</span>}
             <span>
               <i />
               熟练
@@ -703,33 +732,37 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                 adjustment.proficiency === 0 &&
                 backgroundGrantedSkills.has(skill.key);
               return (
-                <button
+                <div
                   key={skill.key}
                   className={`skill-row p-${String(effective.proficiency).replace(".", "-")} ${adjustment.bonus || adjustment.formula ? "adjusted" : ""}`}
-                  disabled={!editing}
-                  type="button"
-                  title={
-                    grantedByBackground
-                      ? `熟练由背景「${selectedBackground?.name || "背景"}」授予`
-                      : undefined
-                  }
-                  onClick={() =>
-                    setAdjustmentTarget({ kind: "skill", key: skill.key })
-                  }
                 >
-                  <i />
-                  <span>
-                    {skill.label}
-                    {grantedByBackground && <b className="skill-grant">背景</b>}
-                    <small>
-                      {
-                        abilityMeta.find((item) => item.key === skill.ability)
-                          ?.abbr
-                      }
-                    </small>
-                  </span>
-                  <strong>{signed(skillValue(skill.key))}</strong>
-                </button>
+                  <button
+                    className="skill-toggle"
+                    disabled={!editing}
+                    type="button"
+                    aria-label={skill.label + "熟练程度，当前" + ({0:"未熟练", 0.5:"半熟练", 1:"熟练", 2:"专精"})[effective.proficiency]}
+                    title={grantedByBackground ? "背景「" + selectedBackground?.name + "」授予熟练，可提升至专精" : "切换熟练或专精"}
+                    onClick={() => mutate(draft => {
+                      draft.skills[skill.key].proficiency =
+                        effective.proficiency === 2 ? 0 : effective.proficiency === 1 ? 2 : 1;
+                    })}
+                  >
+                    <i />
+                    <span>
+                      {skill.label}
+                      {grantedByBackground && <b className="skill-grant">背景</b>}
+                      <small>{abilityMeta.find(item => item.key === skill.ability)?.abbr}</small>
+                    </span>
+                  </button>
+                  <button
+                    disabled={!editing}
+                    type="button"
+                    aria-label={"调整" + skill.label + "检定 " + signed(skillValue(skill.key))}
+                    onClick={() => setAdjustmentTarget({ kind: "skill", key: skill.key })}
+                  >
+                    <strong>{signed(skillValue(skill.key))}</strong>
+                  </button>
+                </div>
               );
             })}
           </div>

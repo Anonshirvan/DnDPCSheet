@@ -85,11 +85,7 @@ await withChrome(async ({ command, evaluate, waitFor, delay }) => {
   results.push(await inspect("overview", 375, 812));
   results.push(await inspect("overview", 320, 812));
 
-  if (await evaluate("window.PCSheetResources.listPacks().some(p=>p.id==='pcsheet-srd-2024')")) {
-    await openBookmark("资源", "资源书库");
-    results.push(await inspect("srd-library", 375, 812));
-    results.push(await inspect("srd-library", 320, 812));
-  }
+  await evaluate("PCSheetResources.importPack({schema:'pcsheet.resources/v2',id:'layout',name:'样例',version:'1',entries:[{id:'gear',type:'item',name:'样例武器',data:{ruleset:'5e2024',itemCategory:'weapon'}}]})");
   await openBookmark("物品", "物品与行囊");
   await waitFor(`Boolean(document.querySelector(".inventory-table"))`, "物品页");
 

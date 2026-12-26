@@ -6,7 +6,7 @@ There is NO WARRANTY. See LICENSE for details.
 Modified 2026-12-26 for PCSheet 0.9.0-beta.7. */
 import type { ClassSelection, CharacterData, ResourceEntry, SheetEntry, SpellSource } from "./types";
 import { createId } from "./data";
-import { resourceSortLevel } from "./resources";
+import { resourceOptionKey, resourceSortLevel } from "./resources";
 import { sharedSlotMaximums, spellPointMaximum } from "./rules";
 
 export const compareByLevelThenName =
@@ -29,6 +29,7 @@ export function sheetEntryFromResource(
     description: entry.description || "",
     source: entry.source || "导入资源",
     resourceId: entry.id,
+    resourcePackId: entry.packId,
     sectionRef,
     sortLevel: resourceSortLevel(entry),
   };
@@ -53,19 +54,20 @@ export function spellEntryFromResource(
 
 // Park a source outside spellSources so it cannot contribute slots, DCs or rest effects.
 export function switchCastingSource(
-  character: CharacterData, selection: ClassSelection, previousClass: string, canCast: boolean,
+  character: CharacterData, selection: ClassSelection, previousClass: string, canCast: boolean, previousPack?: string,
 ) {
   const id = "auto-class-" + selection.id;
   const index = character.spellSources.findIndex(s => s.id === id);
-  if (index >= 0 && (previousClass !== selection.classResourceId || !canCast)) {
+  if (index >= 0 && (previousClass !== selection.classResourceId || previousPack !== selection.classPackId || !canCast)) {
     const [source] = character.spellSources.splice(index, 1);
-    (selection.storedCasting ??= []).push({ classResourceId: previousClass, source });
+    (selection.storedCasting ??= []).push({ classResourceId: previousClass, classPackId: previousPack, source });
   }
   if (!canCast) return undefined;
   const active = character.spellSources.find(s => s.id === id);
   if (active) return active;
   const stored = selection.storedCasting;
-  const restore = stored?.findIndex(s => s.classResourceId === selection.classResourceId) ?? -1;
+  const restore = stored?.findIndex(s => s.classResourceId === selection.classResourceId &&
+    s.classPackId === selection.classPackId) ?? -1;
   if (!stored || restore < 0) return undefined;
   const [{ source }] = stored.splice(restore, 1);
   source.id = id;
@@ -74,7 +76,11 @@ export function switchCastingSource(
   return source;
 }
 
-export function markGrantedSpell(spell: SpellSource["spells"][number], grantedBy: string) {
+export function matchesSpell(spell: SheetEntry, entry: ResourceEntry) {
+  return spell.resourceId === entry.id && (!spell.resourcePackId || spell.resourcePackId === entry.packId);
+}
+
+function markGrantedSpell(spell: SpellSource["spells"][number], grantedBy: string) {
   if (spell.alwaysPrepared) return;
   spell.preparedBeforeGrant = spell.prepared;
   spell.grantedBy = grantedBy;
@@ -82,12 +88,18 @@ export function markGrantedSpell(spell: SpellSource["spells"][number], grantedBy
   spell.prepared = true;
 }
 
-export function reconcileGrantedSpells(source: SpellSource, grantedBy: string, grants: ResourceEntry[]) {
-  const remaining = new Map(grants.map(entry => [entry.id, entry]));
+export function reconcileGrantedSpells(
+  source: SpellSource, grantedBy: string, grants: ResourceEntry[], preserveMissing = false,
+) {
+  let changed = false;
+  const remaining = new Map(grants.map(entry => [resourceOptionKey(entry), entry]));
   source.spells = source.spells.filter(spell => {
-    if (spell.resourceId && remaining.delete(spell.resourceId)) {
+    const match = spell.resourceId && grants.find(entry => matchesSpell(spell, entry));
+    if (match && remaining.delete(resourceOptionKey(match))) {
+      if (!spell.alwaysPrepared) changed = true;
       markGrantedSpell(spell, grantedBy);
-    } else if (spell.grantedBy === grantedBy) {
+    } else if (!preserveMissing && spell.grantedBy === grantedBy) {
+      changed = true;
       if (spell.preparedBeforeGrant === undefined) {
         (source.inactiveGrants ??= []).push(spell);
         return false;
@@ -101,10 +113,12 @@ export function reconcileGrantedSpells(source: SpellSource, grantedBy: string, g
   });
   for (const entry of remaining.values()) {
     const stored = source.inactiveGrants;
-    const index = stored?.findIndex(s => s.resourceId === entry.id && s.grantedBy === grantedBy) ?? -1;
+    const index = stored?.findIndex(s => matchesSpell(s, entry) && s.grantedBy === grantedBy) ?? -1;
     const prior = stored && index >= 0 ? stored.splice(index, 1)[0] : undefined;
     source.spells.push(prior ?? spellEntryFromResource(entry, { prepared: true, alwaysPrepared: true, grantedBy }));
+    changed = true;
   }
+  return changed;
 }
 
 // A temporary loss of Spellcasting must not act as a long rest. Carry the
