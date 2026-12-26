@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.6. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.9. */
 import { checkUsage } from "./usage-browser.test.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -136,6 +136,16 @@ await withChrome(async ({ command, evaluate, waitFor, socket }) => {
   await check('document.querySelector("dialog[open] pre").textContent.includes("Third-party notices and attribution")');
   await action('document.querySelector("dialog[open] button").click()');
   await check('!document.querySelector("dialog[open]")');
+  // Verify initial books before isolating the existing empty-library fixtures.
+  async function prepareImportFixture() {
+    await until('!!window.PCSheetResources');
+    if (!await run('return !!document.getElementById("pcsheet-books")')) return;
+    await check('(await library()).external.length === 42 && PCSheetResources.listPacks().length === 42');
+    await run('await dbTask(s => s.put({external: []}, "pcsheet.resources.v2"))');
+    await reload();
+    await until('!!window.PCSheetResources');
+  }
+  await prepareImportFixture();
   await check('JSON.stringify(await library()).length < 100');
   await until('!!window.PCSheetResources');
   assert.equal(await run('return PCSheetResources.listPacks().length'), 0);
@@ -203,6 +213,7 @@ await withChrome(async ({ command, evaluate, waitFor, socket }) => {
     localStorage["pcsheet.character.v9"] = "{old";
     await dbTask(s => s.clear())`);
   await reload();
+  await prepareImportFixture();
   await check('!PCSheetResources.listPacks().length && !!document.querySelector(".library-prompt")');
   await check('(await indexedDB.databases()).some(db=>db.name==="pcsheet-public")');
   await check('!(await indexedDB.databases()).some(db=>db.name==="pcsheet")');
@@ -270,6 +281,7 @@ await withChrome(async ({ command, evaluate, waitFor, socket }) => {
   const backup = await run("return await download.text()");
   await run("await dbTask(s => s.delete('pcsheet.resources.v2'))");
   await reload();
+  await prepareImportFixture();
   await check("!PCSheetResources.listPacks().length");
   await action("upload(1, " + JSON.stringify(backup) + ")");
   await until("PCSheetResources.listPacks().length === 2");

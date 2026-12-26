@@ -3,10 +3,10 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.6. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.9. */
 import { checkLevelCounts, createId, createDefaultCharacter, readCharacter } from "./data";
 import { advanceVersion, guardedWrite, readWriteVersion, requestResult, SHEET_STORE, withTransaction } from "./database";
-import { normalizeResourcePack, readResourceFiles } from "./resources";
+import { addMissingBooks, bundledLibrary, normalizeResourcePack, readResourceFiles } from "./resources";
 import { storageKeys } from "./schema";
 import type { CharacterData, ResourcePack } from "./types";
 
@@ -117,10 +117,17 @@ export async function loadSheet(): Promise<SheetState> {
     }
     const character = await read("character", readCharacter, createDefaultCharacter);
     const packs = await read("resources", loadLibrary, () => []);
-    if (character.fresh || packs.fresh) advanceVersion(tx);
+    // Seed once in the same transaction as the marker. Preserve all local edits,
+    // disabled books and intentional deletions on subsequent opens.
+    const edition = bundledLibrary()?.dataset.edition;
+    const marker = "pcsheet.bundled." + edition;
+    const install = !!edition && (packs.fresh || !await requestResult(store.get(marker)));
+    const library = install ? addMissingBooks(packs.value) : packs.value;
+    if (character.fresh || packs.fresh || install) advanceVersion(tx);
     if (character.fresh) store.put(character.value, storageKeys.character);
-    if (packs.fresh) store.put(externalLibrary(packs.value), storageKeys.resources);
-    return { character: character.value, packs: packs.value };
+    if (packs.fresh || library !== packs.value) store.put(externalLibrary(library), storageKeys.resources);
+    if (install) store.put(true, marker);
+    return { character: character.value, packs: library };
   });
 }
 
@@ -136,7 +143,7 @@ export function saveCharacter(character: CharacterData) {
 }
 export const saveLibrary = (packs: ResourcePack[]) => write("resources", externalLibrary(packs));
 export const resetDamaged = (key: Key) =>
-  key === "character" ? saveCharacter(createDefaultCharacter()) : saveLibrary([]);
+  key === "character" ? saveCharacter(createDefaultCharacter()) : saveLibrary(addMissingBooks([]));
 
 // 顺序提交，避免较早的自动保存晚于导入、恢复或新编辑落盘。
 export function createWriteQueue() {

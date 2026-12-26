@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.6. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.9. */
 import { validateResourceData } from "./resource-validation";
 import type { ClassResourceData, ArmorEquipmentEffectDefinition, BackgroundGrantsDefinition, ContainerDefinition, EffectiveSubclass, EquipmentEffectDefinition, ExpandedSpellDefinition, ItemCategory, ResourceEntry, ResourcePack, ResourceType, Ruleset, WeaponEffectDefinition } from "./types";
 import { LIBRARY_SCHEMA, RESOURCE_SCHEMA } from "./schema";
@@ -61,14 +61,22 @@ export function normalizeResourcePack(input: unknown): ResourcePack {
   };
 }
 
-export function readResourceFiles(inputs: unknown[]): ResourcePack[] {
+export function readResourceFiles(inputs: unknown[], current: ResourcePack[] = []): ResourcePack[] {
+  const states = new Map(current.map(pack => [pack.id, pack.enabled]));
+  const read = (raw: unknown, backup: boolean) => {
+    const pack = normalizeResourcePack(raw);
+    // Only a library backup can explicitly restore the on/off state of an existing pack.
+    if (!backup || !raw || typeof raw !== "object" || !("enabled" in raw) || raw.enabled === undefined)
+      pack.enabled = states.get(pack.id) ?? pack.enabled;
+    return pack;
+  };
   const imports = inputs.flatMap((input) => {
     if (input && typeof input === "object" && "schema" in input && input.schema === LIBRARY_SCHEMA) {
       if (!("packs" in input) || !Array.isArray(input.packs) || !input.packs.length)
         throw new Error("书库备份缺少资源包");
-      return input.packs.map(normalizeResourcePack);
+      return input.packs.map(raw => read(raw, true));
     }
-    return [normalizeResourcePack(input)];
+    return [read(input, false)];
   });
   if (new Set(imports.map((pack) => pack.id)).size !== imports.length)
     throw new Error("同一批导入包含重复的资源包 id");
@@ -77,8 +85,23 @@ export function readResourceFiles(inputs: unknown[]): ResourcePack[] {
 
 export function mergePacks(current: ResourcePack[], imports: ResourcePack[]): ResourcePack[] {
   const merged = new Map(current.map(pack => [pack.id, pack]));
-  for (const pack of imports) merged.set(pack.id, pack);
+  for (const next of imports) {
+    const prior = merged.get(next.id);
+    if (!prior || JSON.stringify(prior) !== JSON.stringify(next)) merged.set(next.id, next);
+  }
   return [...merged.values()];
+}
+
+export function bundledLibrary() {
+  return document.getElementById("pcsheet-books");
+}
+
+export function addMissingBooks(current: ResourcePack[]): ResourcePack[] {
+  const text = bundledLibrary()?.textContent;
+  if (!text) return current;
+  const installed = new Set(current.map(pack => pack.id));
+  const missing = readResourceFiles([JSON.parse(text)]).filter(pack => !installed.has(pack.id));
+  return missing.length ? [...current, ...missing] : current;
 }
 
 export const resourceTemplate = {

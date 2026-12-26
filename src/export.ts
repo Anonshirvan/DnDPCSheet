@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.5. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.9. */
 import { readCharacter } from "./data";
 import type { AbilityKey, CharacterData, CharacterExport, ProficiencyLevel, SkillKey } from "./types";
 
@@ -13,9 +13,14 @@ function checkArchiveSize(bytes: number) {
   if (bytes > maxArchiveBytes) throw new Error("角色档案未压缩大小不能超过 32 MiB");
 }
 
-export async function archiveBlob(payload: CharacterExport): Promise<Blob> {
+export function jsonArchiveBlob(payload: CharacterExport): Blob {
   const json = new Blob([JSON.stringify(payload)], { type: "application/json" });
   checkArchiveSize(json.size);
+  return json;
+}
+
+export async function archiveBlob(payload: CharacterExport): Promise<Blob> {
+  const json = jsonArchiveBlob(payload);
   if (typeof CompressionStream === "undefined") return json;
   const compressed = json.stream().pipeThrough(new CompressionStream("gzip"));
   return new Response(compressed, { headers: { "Content-Type": "application/gzip" } }).blob();

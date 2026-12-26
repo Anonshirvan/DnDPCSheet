@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.7. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.9. */
 import { LIBRARY_SCHEMA } from "./schema";
 import { conflictEvent } from "./database";
 import { version as appVersion } from "../package.json";
@@ -57,7 +57,7 @@ import {
 } from "./resources";
 import { createWriteQueue, saveCharacter, saveLibrary } from "./storage";
 import type { SheetState } from "./storage";
-import { liDiceText, readArchive, sealDiceCommand } from "./export";
+import { jsonArchiveBlob, liDiceText, readArchive, sealDiceCommand } from "./export";
 import type { DiceExportInput } from "./export";
 import {
   abilityTotals,
@@ -132,6 +132,8 @@ import type {
   SpellSource,
 } from "./types";
 
+class ImportCancelled extends Error {}
+
 function App({ initial }: { initial: SheetState }) {
   const [page, setPage] = useState<PageKey>("overview");
   useEffect(() => {
@@ -195,10 +197,36 @@ function App({ initial }: { initial: SheetState }) {
   const commitPacks = useCallback((update: (existing: ResourcePack[]) => ResourcePack[]) =>
     enqueue(async () => {
       const next = update(committedPacks.current);
+      if (next === committedPacks.current) return;
       await saveLibrary(next);
       committedPacks.current = next;
       showPacks(next);
     }), [enqueue]);
+
+  const importBooks = useCallback(async (inputs: unknown[]) => {
+    let imports: ResourcePack[] = [];
+    await commitPacks(current => {
+      // Compare inside the write queue so a second import sees the first one's result.
+      imports = readResourceFiles(inputs, current);
+      const merged = mergePacks(current, imports);
+      const changes = current.flatMap((prior, index) => {
+        const next = merged[index];
+        if (prior === next) return [];
+        const state = prior.enabled === next.enabled ? "" : next.enabled ? " · 将启用" : " · 将停用";
+        return [prior.name + "（" + prior.id + "） " + prior.version + " → " + next.version +
+          "，" + prior.entries.length + " → " + next.entries.length + " 条" + state];
+      });
+      if (changes.length) {
+        const preview = changes.slice(0, 8).join("\n") +
+          (changes.length > 8 ? "\n另有 " + (changes.length - 8) + " 本" : "");
+        if (!window.confirm("本次导入会整本替换 " + changes.length + " 本同 ID 的书，可能覆盖较新版本或本地修改。\n" +
+          preview + "\n确认导入整批文件？取消将保留当前书库。"))
+          throw new ImportCancelled("已取消导入，书库未更改。");
+      }
+      return changes.length || merged.length !== current.length ? merged : current;
+    });
+    return imports;
+  }, [commitPacks]);
 
   const setPacks = (update: (existing: ResourcePack[]) => ResourcePack[]) => {
     void commitPacks(update).catch(() => notify("书库未保存，已保留原内容。请检查可用空间。"));
@@ -357,8 +385,7 @@ function App({ initial }: { initial: SheetState }) {
   useEffect(() => {
     const api = {
       importPack: async (input: unknown) => {
-        const imports = readResourceFiles([typeof input === "string" ? JSON.parse(input) : input]);
-        await commitPacks((current) => mergePacks(current, imports));
+        const imports = await importBooks([typeof input === "string" ? JSON.parse(input) : input]);
         const summaries = imports.map(({ id, name, entries }) => ({ id, name, entries: entries.length }));
         return summaries.length === 1 ? summaries[0] : summaries;
       },
@@ -378,7 +405,7 @@ function App({ initial }: { initial: SheetState }) {
       delete (window as Window & { PCSheetResources?: typeof api })
         .PCSheetResources;
     };
-  }, [packs, commitPacks]);
+  }, [packs, importBooks]);
 
   const mutate = (recipe: (draft: CharacterData) => void) => {
     setCharacter((current) => {
@@ -413,11 +440,13 @@ function App({ initial }: { initial: SheetState }) {
       exportedAt: new Date().toISOString(),
       character,
     };
-    downloadJson(
-      `${character.identity.name || "未命名角色"}.pcsheet.json`,
-      payload,
-    );
-    notify("角色档案已导出");
+    try {
+      downloadFile(`${character.identity.name || "未命名角色"}.pcsheet.json`, jsonArchiveBlob(payload));
+      notify("角色档案已导出");
+    } catch (error) {
+      // The conflict screen replaces the app shell, including its toast.
+      window.alert("未导出角色。请勿关闭本页。\n" + (error instanceof Error ? error.message : "请检查浏览器下载设置。"));
+    }
   };
   const resetCharacter = async (ruleset = character.ruleset) => {
     const switching = ruleset !== character.ruleset;
@@ -478,11 +507,11 @@ function App({ initial }: { initial: SheetState }) {
     setHistoryBusy(true);
     try {
       const inputs = await Promise.all(files.map(async (file) => JSON.parse(await file.text())));
-      const imports = readResourceFiles(inputs);
-      await commitPacks((current) => mergePacks(current, imports));
+      const imports = await importBooks(inputs);
       notify(`已导入 ${imports.length} 个资源包，共 ${imports.reduce((sum, pack) => sum + pack.entries.length, 0)} 条`);
     } catch (error) {
-      notify(`导入失败，书库未更改。${error instanceof Error ? error.message : "请检查文件和可用空间"}`);
+      if (error instanceof ImportCancelled) notify(error.message);
+      else notify(`导入失败，书库未更改。${error instanceof Error ? error.message : "请检查文件和可用空间"}`);
     } finally {
       setHistoryBusy(false);
     }
@@ -1613,6 +1642,9 @@ function App({ initial }: { initial: SheetState }) {
       <strong>其他页面已更新角色或书库，本页已暂停保存。</strong>
       <p>新数据没有被覆盖。可以先导出本页角色和书库。重新载入后将放弃本页未保存的修改。</p>
       <button onClick={exportCharacter}>导出当前角色</button>
+      <button onClick={() => downloadFile("PCSheet-未保存草稿.txt",
+        new Blob([JSON.stringify(character, null, 2)], { type: "text/plain;charset=utf-8" }),
+      )}>另存原始草稿 TXT（不可回导）</button>
       {!!packs.length && <button onClick={() => downloadJson("pcsheet-resource-library.json", {
         schema: LIBRARY_SCHEMA, packs,
       })}>导出本页书库</button>}
@@ -1690,14 +1722,14 @@ function App({ initial }: { initial: SheetState }) {
         </div>
       </header>
 
-      <CharacterOutput sheet={sheet} dialogRef={outputDialog} download={downloadFile} exportJson={exportCharacter} />
+      <CharacterOutput sheet={sheet} dialogRef={outputDialog} download={downloadFile} />
       <dialog ref={licenseDialog} className="license-dialog" aria-labelledby="license-title">
         <form method="dialog">
           <h2 id="license-title">PCSheet · 许可与署名</h2>
           <button type="submit" autoFocus>关闭</button>
         </form>
         <p>Copyright © 2026 PCSheet contributors。原创程序和文档可按 GNU GPL 第 3 版条款修改和再分发，不提供任何担保。</p>
-        <p>外部书库由用户导入，内容适用各自的许可条款。对应源码见同版本源码包。下方为 LICENSE、NOTICE 和依赖许可全文。</p>
+        <p>内置与导入书目的内容适用各自的许可条款。对应源码见同版本源码包。下方为 LICENSE、NOTICE 和依赖许可全文。</p>
         <pre tabIndex={0}>{document.getElementById("license-notices")?.textContent}</pre>
       </dialog>
       <main className="book-stage">

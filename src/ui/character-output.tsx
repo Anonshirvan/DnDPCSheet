@@ -3,11 +3,11 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.8. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.9. */
 import { useEffect, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { abilityMeta, signed, skillMeta } from "../data";
-import { archiveBlob, liDiceText } from "../export";
+import { archiveBlob, jsonArchiveBlob, liDiceText } from "../export";
 import { counterMaximum, pactSlotProgression, spellSelectionStats } from "../rules";
 import type { CharacterExport, SheetEntry } from "../types";
 import { recoveryTriggerLabels, rulesetLabels } from "./meta";
@@ -147,11 +147,10 @@ function asText(report: ReturnType<typeof characterReport>) {
   return lines.join("\n").replace(/\r?\n/g, "\r\n");
 }
 
-export function CharacterOutput({ sheet, dialogRef, download, exportJson }: {
+export function CharacterOutput({ sheet, dialogRef, download }: {
   sheet: SheetViewModel;
   dialogRef: RefObject<HTMLDialogElement | null>;
   download: (name: string, blob: Blob) => void;
-  exportJson: () => void;
 }) {
   const [notes, setNotes] = useState(false);
   const [details, setDetails] = useState(false);
@@ -175,20 +174,20 @@ export function CharacterOutput({ sheet, dialogRef, download, exportJson }: {
     download(name + suffix + ".txt", new Blob(["\uFEFF", text], { type: "text/plain;charset=utf-8" }));
     dialogRef.current?.close();
   };
-  const archive = async () => {
+  const archive = async (compress: boolean) => {
     setWorking(true);
     try {
       const payload: CharacterExport = {
         app: "PCSheet", exportedAt: new Date().toISOString(),
         character: portrait ? character : { ...character, identity: { ...character.identity, portrait: "" } },
       };
-      const blob = await archiveBlob(payload);
+      const blob = compress ? await archiveBlob(payload) : jsonArchiveBlob(payload);
       const compressed = blob.type === "application/gzip";
       download(name + (compressed ? ".pcsheet" : ".pcsheet.json"), blob);
       dialogRef.current?.close();
-      notify((compressed ? "已导出压缩存档" : "浏览器不支持压缩，已导出 JSON") + " · " + Math.ceil(blob.size / 1024) + " KB");
+      notify((compressed ? "已导出压缩存档" : compress ? "浏览器不支持压缩，已导出 JSON" : "已导出 JSON 存档") + " · " + Math.ceil(blob.size / 1024) + " KB");
     } catch (error) {
-      notify(error instanceof Error ? error.message : "导出失败，请改用 JSON 存档");
+      notify(error instanceof Error ? error.message : "未能导出角色存档");
       dialogRef.current?.close();
     } finally {
       setWorking(false);
@@ -213,15 +212,15 @@ export function CharacterOutput({ sheet, dialogRef, download, exportJson }: {
           <button onClick={() => textFile(liDiceText(sheet.diceExportInput), "-梨骰")}>梨骰录卡 TXT</button>
         </div>
         <h3>保存与重新导入</h3>
-        <p>存档包含角色数据和笔记。不包含书库或历史版本。换设备时请先导入所需书库。</p>
+        <p>两种存档均包含角色数据和笔记，未压缩时上限为 32 MiB。不含书库或历史版本。换设备时请先导入所需书库。</p>
         {character.identity.portrait && (
           <label><input type="checkbox" checked={portrait} onChange={e => setPortrait(e.target.checked)} />
-            压缩存档包含头像（约 {Math.ceil(character.identity.portrait.length * 0.75 / 1024)} KB）
+            存档包含头像（约 {Math.ceil(character.identity.portrait.length * 0.75 / 1024)} KB）
           </label>
         )}
         <div className="output-options">
-          <button disabled={working} onClick={archive}>{working ? "正在压缩…" : "压缩存档 .pcsheet"}</button>
-          <button onClick={() => { exportJson(); dialogRef.current?.close(); }}>JSON 存档</button>
+          <button disabled={working} onClick={() => archive(true)}>{working ? "正在压缩…" : "压缩存档 .pcsheet"}</button>
+          <button disabled={working} onClick={() => archive(false)}>JSON 存档</button>
         </div>
       </dialog>
       {report && (

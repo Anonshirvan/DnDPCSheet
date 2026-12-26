@@ -3,12 +3,12 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.6. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.9. */
 import { useState } from "react";
 import { Icon } from "../icons";
 import { PageTitle, Panel, EmptyState } from "../primitives";
 import { LIBRARY_SCHEMA } from "../../schema";
-import { resourceTemplate } from "../../resources";
+import { addMissingBooks, bundledLibrary, resourceTemplate } from "../../resources";
 import type { SheetViewModel } from "../view-model";
 
 export function ResourcesPage({ sheet }: { sheet: SheetViewModel }) {
@@ -45,6 +45,12 @@ export function ResourcesPage({ sheet }: { sheet: SheetViewModel }) {
           </button>
         </div>
         <div className="resource-actions">
+          {bundledLibrary() && (
+            <button className="small-button" type="button" onClick={() => {
+              if (window.confirm("补回已删除的内置书？现有书目、版本和启停状态均保持不变。"))
+                setPacks(addMissingBooks);
+            }}>补回内置书</button>
+          )}
           <button
             className="small-button"
             type="button"
