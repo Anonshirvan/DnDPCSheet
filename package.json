@@ -1,0 +1,47 @@
+{
+  "name": "pcsheet",
+  "private": true,
+  "license": "GPL-3.0-only",
+  "version": "0.9.0-beta.7",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build && node scripts/prepare-dist.mjs",
+    "test:subclass-compat": "esbuild scripts/subclass-compat.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.tmp/subclass-compat.test.mjs && node node_modules/.tmp/subclass-compat.test.mjs",
+    "test:srd": "esbuild scripts/srd.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.tmp/srd.test.mjs && node node_modules/.tmp/srd.test.mjs",
+    "test:rules": "esbuild scripts/rules.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.tmp/rules.test.mjs && node node_modules/.tmp/rules.test.mjs",
+    "test:export": "esbuild scripts/export.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.tmp/export.test.mjs && node node_modules/.tmp/export.test.mjs",
+    "test:history": "esbuild scripts/history.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.tmp/history.test.mjs && node node_modules/.tmp/history.test.mjs",
+    "test:storage": "esbuild scripts/storage.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.tmp/storage.test.mjs && node node_modules/.tmp/storage.test.mjs",
+    "test:offline": "node scripts/storage-browser.test.mjs",
+    "test": "npm run test:app",
+    "test:layout": "node scripts/release-visual-check.mjs",
+    "check:release": "npm run check:source && npm run release",
+    "release": "npm audit --include=dev --audit-level=low && npm audit --omit=dev --audit-level=low && npm run lint && npm run test:app && npm run build && npm run test:offline && npm run test:layout",
+    "rollback": "node scripts/rollback.mjs",
+    "lint": "eslint .",
+    "preview": "vite preview",
+    "build:public": "npm run build",
+    "test:app": "npm run test:srd && npm run test:rules && npm run test:export && npm run test:subclass-compat && npm run test:history && npm run test:storage",
+    "rollback:public": "node scripts/rollback.mjs",
+    "check:source": "node scripts/check-source.mjs"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.1",
+    "@types/node": "^24.10.1",
+    "@types/react": "^19.2.5",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.1.1",
+    "eslint": "^9.39.1",
+    "eslint-plugin-react-hooks": "^7.0.1",
+    "eslint-plugin-react-refresh": "^0.4.24",
+    "globals": "^16.5.0",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.77.0",
+    "vite": "^7.3.8"
+  }
+}

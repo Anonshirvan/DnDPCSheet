@@ -1,0 +1,29 @@
+/* PCSheet  Copyright (C) 2026 PCSheet contributors
+SPDX-License-Identifier: GPL-3.0-only
+You may redistribute and modify this file under the GNU General Public
+License, version 3 only, as published by the Free Software Foundation.
+There is NO WARRANTY. See LICENSE for details.
+Modified 2026-12-26 for PCSheet 0.9.0-beta.5. */
+html {
+  min-width: 320px;
+  min-height: 100%;
+  background: #171b1b;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 50% -10%, rgba(105, 119, 111, .22), transparent 38%),
+    repeating-linear-gradient(135deg, rgba(255,255,255,.012) 0 1px, transparent 1px 5px),
+    #171b1b;
+  font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
+
+::selection { color: #fff7e6; background: #7b2634; }

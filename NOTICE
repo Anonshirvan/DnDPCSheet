@@ -1,0 +1,22 @@
+PCSheet
+Copyright (C) 2026 PCSheet contributors
+
+As of 0.9.0-beta.5 (2026-12-26), the original PCSheet application,
+documentation and included development tools are licensed under the
+GNU General Public License, version 3 only (SPDX-License-Identifier: GPL-3.0-only).
+See LICENSE for the complete terms. There is NO WARRANTY.
+
+Third-party notices and attribution
+
+React, React DOM and Scheduler are distributed under the MIT License.
+Their copyright and permission notices are included in the application's
+license dialog and in the respective dependency packages.
+
+Other third-party data and user-supplied content remain subject to their own
+terms. This notice grants no rights in those materials.
+
+This work includes material taken from the System Reference Document 5.1 (“SRD 5.1”) by Wizards of the Coast LLC and available at https://dnd.wizards.com/resources/systems-reference-document. The SRD 5.1 is licensed under the Creative Commons Attribution 4.0 International License available at https://creativecommons.org/licenses/by/4.0/legalcode.
+
+This work includes material from the System Reference Document 5.2.1 (“SRD 5.2.1”) by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2.1 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode.
+
+PCSheet · 2026-12-26 · Selected character data was extracted, reorganized, translated into Chinese and condensed for this application. The adapted SRD data is offered under CC BY 4.0. The application code is licensed separately under GPL-3.0-only.

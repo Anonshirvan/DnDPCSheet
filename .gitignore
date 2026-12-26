@@ -1,0 +1,42 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+/dist-*/
+/releases/
+/artifacts/
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Keep user data and archives outside version control
+/resources/
+/public/
+/src/generated/
+*.json
+!/package.json
+!/package-lock.json
+!/tsconfig*.json
+*.zip
+*.bundle
+*.chm
+*.xls*
+*.db
+*.sqlite*
+.env*
