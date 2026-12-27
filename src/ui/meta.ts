@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.7. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
 import type { AbilityKey, CasterLevelMode, ItemCategory, RecoveryTrigger, Ruleset, SkillKey } from "../types";
 import type { IconName } from "./icons";
 
@@ -87,6 +87,10 @@ export const derivedStatLabels: Record<string, string> = {
   initiative: "先攻",
   maxHp: "最大生命",
   attunementLimit: "同调上限",
+  savingThrows: "全部豁免",
+  spellAttacks: "法术攻击",
+  spellSaveDCs: "法术豁免 DC",
+  abilityChecks: "属性与技能检定",
 };
 
 export const modifierOperationLabels: Record<string, string> = {

@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.5. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
 import { useState } from "react";
 import { signed } from "../../data";
 import { evaluateFormula } from "../../formula";
@@ -116,7 +116,7 @@ export function AdjustmentModal({
                 }
               >
                 {automaticProficiency !== undefined && (
-                  <option value="auto">自动（{automaticProficiency ? "首职授予熟练" : "首职未授予"}）</option>
+                  <option value="auto">自动（{automaticProficiency === 2 ? "专精" : automaticProficiency ? "授予熟练" : "未授予"}）</option>
                 )}
                 <option value={0}>无</option>
                 <option value={0.5}>半熟练（½ PB）</option>

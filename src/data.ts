@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.7. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
 import type { AbilityKey, ArmorEquipmentEffectDefinition, BackgroundGrantsDefinition, CharacterData, ContainerDefinition, DerivedStatTarget, EquipmentEffectDefinition, ItemCategory, ModifierOperation, ProficiencyLevel, RecoveryTrigger, RollAdjustment, Ruleset, ScalingRound, ScalingValue, ScalingValueKind, SkillKey, WeaponEffectDefinition } from "./types";
 import { CHARACTER_SCHEMA } from "./schema";
 
@@ -195,6 +195,7 @@ export function normalizeCharacter(input: unknown): CharacterData {
     racePackId: safeString(origin.racePackId, "") || undefined,
     customSubraceName: safeString(origin.customSubraceName, "") || undefined,
     subraceId: safeString(origin.subraceId, ""),
+    backgroundFeat: safeString(origin.backgroundFeat, "") || undefined,
     backgroundResourceId: safeString(origin.backgroundResourceId, ""),
     backgroundPackId: safeString(origin.backgroundPackId, "") || undefined,
   };
@@ -206,6 +207,7 @@ export function normalizeCharacter(input: unknown): CharacterData {
       customSubclassName: safeString(item.customSubclassName, "") || undefined,
       classResourceId: safeString(item.classResourceId, ""),
       classPackId: safeString(item.classPackId, "") || undefined,
+      terrain: safeString(item.terrain, "") || undefined,
       subclassPackId: safeString(item.subclassPackId, "") || undefined,
       level: Math.max(1, safeNumber(item.level, 1)),
       subclassId: safeString(item.subclassId, ""),
@@ -267,6 +269,8 @@ export function normalizeCharacter(input: unknown): CharacterData {
   next.specialAbilities = safeRecordArray(raw.specialAbilities).map((entry, index) => normalizeSpecialAbilityEntry(entry, index));
   next.counters = safeRecordArray(raw.counters).map((entry, index) => normalizeResourceCounter(entry, index));
   next.inventory = safeRecordArray(raw.inventory).map((entry, index) => normalizeInventoryEntry(entry, index));
+  next.inactiveOrigins = safeRecordArray(raw.inactiveOrigins).map(normalizeSpellSource);
+  next.inactiveCounters = safeRecordArray(raw.inactiveCounters).map(normalizeResourceCounter);
   next.spellSources = safeRecordArray(raw.spellSources).map((entry, index) => normalizeSpellSource(entry, index));
   const spellcasting = asObject(raw.spellcasting);
   const sharedSlots = asObject(spellcasting.sharedSlots);
@@ -318,7 +322,7 @@ function safeRecordArray(value: unknown) {
 const scalingKinds: ScalingValueKind[] = ["fixed", "proficiencyBonus", "abilityModifier", "characterLevel", "classLevel", "formula"];
 const scalingRounds: ScalingRound[] = ["down", "up", "nearest"];
 const recoveryTriggers: RecoveryTrigger[] = ["shortRest", "longRest", "dawn", "manual"];
-const derivedStatTargets: DerivedStatTarget[] = ["armorClass", "speed", "proficiencyBonus", "initiative", "maxHp", "attunementLimit"];
+const derivedStatTargets: DerivedStatTarget[] = ["armorClass", "speed", "proficiencyBonus", "initiative", "maxHp", "attunementLimit", "savingThrows", "spellAttacks", "spellSaveDCs", "abilityChecks"];
 const modifierOperations: ModifierOperation[] = ["add", "setBase", "minimum", "maximum"];
 
 export function fixedScalingValue(value = 1): ScalingValue {
@@ -331,6 +335,7 @@ function normalizeScalingValue(value: unknown): ScalingValue {
   const round = scalingRounds.includes(raw.round as ScalingRound) ? raw.round as ScalingRound : "down";
   return {
     kind,
+    byLevel: Array.isArray(raw.byLevel) ? raw.byLevel.slice(0, 21).map(n => safeNumber(n, 0)) : undefined,
     value: safeNumber(raw.value, 1),
     ability: normalizeAbility(raw.ability, "int"),
     classKey: safeString(raw.classKey, ""),
@@ -379,6 +384,8 @@ export function normalizeEquipmentEffectDefinitions(value: unknown): EquipmentEf
       value: normalizeModifierScalingValue(raw.value),
       requiresAttunement: Boolean(raw.requiresAttunement),
       priority: safeNumber(raw.priority, 0),
+      condition: raw.condition === "noArmor" || raw.condition === "noArmorOrShield" || raw.condition === "clericOrPaladin"
+        ? raw.condition : undefined,
       stackingKey: typeof raw.stackingKey === "string" && raw.stackingKey.trim() ? raw.stackingKey.trim() : undefined,
     }];
   });
@@ -392,6 +399,7 @@ export function normalizeArmorEquipmentEffect(value: unknown): ArmorEquipmentEff
   return {
     id: safeString(raw.id, "armor"),
     baseArmorClass,
+    magicBonus: safeNumber(raw.magicBonus, 0) || undefined,
     armorCategory: armorCategory as ArmorEquipmentEffectDefinition["armorCategory"],
     maxDex: Math.max(0, safeNumber(raw.maxDex, armorCategory === "heavy" ? 0 : armorCategory === "medium" ? 2 : 10)),
     requiresAttunement: Boolean(raw.requiresAttunement),
@@ -406,6 +414,7 @@ export function normalizeWeaponEffect(value: unknown): WeaponEffectDefinition | 
   return {
     damage,
     weaponKey: safeString(raw.weaponKey, "").trim() || undefined,
+    magicBonus: safeNumber(raw.magicBonus, 0) || undefined,
     damageType: safeString(raw.damageType, "").trim(),
     finesse: Boolean(raw.finesse),
     ranged: Boolean(raw.ranged),
@@ -436,13 +445,14 @@ export function normalizeBackgroundGrants(value: unknown): BackgroundGrantsDefin
     skillsText: safeString(raw.skillsText, "").trim(),
     toolsText: safeString(raw.toolsText, "").trim(),
     languagesText: safeString(raw.languagesText, "").trim(),
+    featChoices: Array.isArray(raw.featChoices) ? raw.featChoices.filter((x): x is string => typeof x === "string" && !!x.trim()) : undefined,
     featName: safeString(raw.featName, "").trim(),
     abilityText: safeString(raw.abilityText, "").trim(),
     equipmentText: safeString(raw.equipmentText, "").trim(),
     featureName: safeString(raw.featureName, "").trim(),
     featureDescription: safeString(raw.featureDescription, "").trim(),
   };
-  const hasContent = grants.skills.length > 0
+  const hasContent = grants.skills.length > 0 || !!grants.featChoices?.length
     || Boolean(grants.skillsText || grants.toolsText || grants.languagesText || grants.featName
       || grants.abilityText || grants.equipmentText || grants.featureName);
   return hasContent ? grants : undefined;
@@ -464,6 +474,8 @@ function normalizeResourceCounter(value: unknown, index: number): CharacterData[
     source: safeString(raw.source, "自定义"),
     sourceRef: typeof raw.sourceRef === "string" ? raw.sourceRef : undefined,
     current: Math.max(0, safeNumber(raw.current, 0)),
+    excessSpent: Math.max(0, safeNumber(raw.excessSpent, 0)) || undefined,
+    lastMaximum: typeof raw.lastMaximum === "number" ? raw.lastMaximum : undefined,
     maximum: normalizeScalingValue(raw.maximum),
     recoveries,
   };
@@ -522,6 +534,8 @@ function normalizeInventoryEntry(value: unknown, index: number): CharacterData["
     weight: Math.max(0, safeNumber(raw.weight, 0)),
     equipped: Boolean(raw.equipped),
     attuned: Boolean(raw.attuned),
+    optionalAttunement: raw.optionalAttunement === true || undefined,
+    requiresAttunement: raw.requiresAttunement === true || undefined,
     effects: normalizeEquipmentEffectDefinitions(raw.effects),
     armorEffect: normalizeArmorEquipmentEffect(raw.armorEffect),
     weaponEffect: normalizeWeaponEffect(raw.weaponEffect),
@@ -582,6 +596,13 @@ function normalizeCompanion(value: unknown, index: number): CharacterData["compa
   };
 }
 
+export function resizeHitDice(pool: CharacterData["combat"]["hitDicePools"][number], count: number) {
+  const spent = Math.max(0, pool.count - pool.remaining) + (pool.excessSpent ?? 0);
+  pool.count = count;
+  pool.remaining = Math.max(0, count - spent);
+  pool.excessSpent = Math.max(0, spent - count) || undefined;
+}
+
 export function hitDieRolls(die: number, count: number, firstPool: boolean, rolls: unknown[]) {
   const average = Math.floor(die / 2) + 1;
   return Array.from({ length: count }, (_, index) => {
@@ -596,7 +617,8 @@ function normalizeHitDiePool(value: unknown, index: number): CharacterData["comb
   const die = [4, 6, 8, 10, 12].includes(safeNumber(raw.die, 8)) ? safeNumber(raw.die, 8) : 8;
   const count = Math.max(1, Math.floor(safeNumber(raw.count, 1)));
   const rolls = hitDieRolls(die, count, index === 0, Array.isArray(raw.rolls) ? raw.rolls : []);
-  return { id: safeString(raw.id, createId("hd-pool")), sourceId: typeof raw.sourceId === "string" ? raw.sourceId : undefined, sourceName: safeString(raw.sourceName, "自定义生命骰"), die, count, remaining: Math.max(0, Math.min(count, safeNumber(raw.remaining, count))), rolls };
+  return { id: safeString(raw.id, createId("hd-pool")), sourceId: typeof raw.sourceId === "string" ? raw.sourceId : undefined, sourceName: safeString(raw.sourceName, "自定义生命骰"), die, count, remaining: Math.max(0, Math.min(count, safeNumber(raw.remaining, count))),
+    excessSpent: Math.max(0, safeNumber(raw.excessSpent, 0)) || undefined, rolls };
 }
 
 function normalizeSpellEntry(value: unknown, index: number): CharacterData["spellSources"][number]["spells"][number] {
@@ -607,6 +629,11 @@ function normalizeSpellEntry(value: unknown, index: number): CharacterData["spel
     id: safeString(raw.id, createId(`spell-${index}`)), name: safeString(raw.name, "未命名法术"), description: safeString(raw.description, ""), source: safeString(raw.source, "角色卡"),
     resourceId: typeof raw.resourceId === "string" ? raw.resourceId : undefined, sortLevel: level, level, school: safeString(raw.school, "未分类"),
     resourcePackId: safeString(raw.resourcePackId, "") || undefined,
+    excessSpent: Math.max(0, safeNumber(raw.excessSpent, 0)) || undefined,
+    countsAs: raw.countsAs === "known" || raw.countsAs === "cantrip" ? raw.countsAs : undefined,
+    arcanum: raw.arcanum === true || undefined,
+    grantedKnown: raw.grantedKnown === true || undefined,
+    grantedUses: typeof raw.grantedUses === "number" ? raw.grantedUses : undefined,
     preparedBeforeGrant: typeof raw.preparedBeforeGrant === "boolean" ? raw.preparedBeforeGrant : undefined,
     prepared: level === 0 || alwaysPrepared || Boolean(raw.prepared), alwaysPrepared, grantedBy: typeof raw.grantedBy === "string" ? raw.grantedBy : undefined,
     ritual: Boolean(raw.ritual), freeUsesCurrent: Math.max(0, safeNumber(raw.freeUsesCurrent, 0)), freeUsesMax: Math.max(0, safeNumber(raw.freeUsesMax, 0)),
@@ -624,7 +651,11 @@ function normalizeSpellSource(value: unknown, index: number): CharacterData["spe
   return {
     id: safeString(raw.id, createId(`spell-source-${index}`)), sourceRef: typeof raw.sourceRef === "string" ? raw.sourceRef : undefined, name: safeString(raw.name, "法术来源"), kind,
     ability: normalizeAbility(raw.ability, "int"), casterLevelMode, casterLevel: Math.max(0, safeNumber(raw.casterLevel, 0)), dcAdjustment: normalizeBonus(raw.dcAdjustment), attackAdjustment: normalizeBonus(raw.attackAdjustment),
+    spellPicks: raw.spellPicks ? Object.fromEntries(Object.entries(asObject(raw.spellPicks)).filter(([, v]) => typeof v === "string")) as Record<string, string> : undefined,
+    spentArcana: Array.isArray(raw.spentArcana) ? raw.spentArcana.filter(n => Number.isInteger(n) && n >= 6 && n <= 9) : undefined,
+    inactiveSpells: safeRecordArray(raw.inactiveSpells).map(normalizeSpellEntry),
     inactiveGrants: safeRecordArray(raw.inactiveGrants).map(normalizeSpellEntry),
+    excessPactSpent: Math.max(0, safeNumber(raw.excessPactSpent, 0)) || undefined,
     spells: safeRecordArray(raw.spells).map((spell, spellIndex) => normalizeSpellEntry(spell, spellIndex)), pactSlotsCurrent: Math.max(0, safeNumber(raw.pactSlotsCurrent, 0)),
   };
 }

@@ -3,10 +3,10 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.9. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
 import { checkLevelCounts, createId, createDefaultCharacter, readCharacter } from "./data";
 import { advanceVersion, guardedWrite, readWriteVersion, requestResult, SHEET_STORE, withTransaction } from "./database";
-import { addMissingBooks, bundledLibrary, normalizeResourcePack, readResourceFiles } from "./resources";
+import { addMissingBooks, bundledLibrary, installEdition, priorEditions, normalizeResourcePack, readResourceFiles } from "./resources";
 import { storageKeys } from "./schema";
 import type { CharacterData, ResourcePack } from "./types";
 
@@ -119,10 +119,24 @@ export async function loadSheet(): Promise<SheetState> {
     const packs = await read("resources", loadLibrary, () => []);
     // Seed once in the same transaction as the marker. Preserve all local edits,
     // disabled books and intentional deletions on subsequent opens.
-    const edition = bundledLibrary()?.dataset.edition;
+    const bundle = bundledLibrary();
+    const edition = bundle?.dataset.edition;
     const marker = "pcsheet.bundled." + edition;
     const install = !!edition && (packs.fresh || !await requestResult(store.get(marker)));
-    const library = install ? addMissingBooks(packs.value) : packs.value;
+    let library = packs.value;
+    if (install && bundle?.textContent) {
+      const incoming = JSON.parse(bundle.textContent);
+      let installed: string | undefined;
+      if (!packs.fresh) {
+        for (const prior of priorEditions(incoming)) {
+          if (await requestResult(store.get("pcsheet.bundled." + prior.edition))) {
+            installed = prior.edition;
+            break;
+          }
+        }
+      }
+      library = installEdition(packs.value, incoming, installed);
+    }
     if (character.fresh || packs.fresh || install) advanceVersion(tx);
     if (character.fresh) store.put(character.value, storageKeys.character);
     if (packs.fresh || library !== packs.value) store.put(externalLibrary(library), storageKeys.resources);

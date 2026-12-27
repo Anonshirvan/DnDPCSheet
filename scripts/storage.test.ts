@@ -3,11 +3,12 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.5. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
 import assert from "node:assert/strict";
 import { createDefaultCharacter, readCharacter } from "../src/data";
-import { mergePacks, readResourceFiles } from "../src/resources";
+import { bookFingerprint, installEdition, mergePacks, readResourceFiles } from "../src/resources";
 import { LIBRARY_SCHEMA, RESOURCE_SCHEMA } from "../src/schema";
+import { readArchive } from "../src/export";
 import { createWriteQueue } from "../src/storage";
 
 for (const ruleset of ["5e2014", "5e2024"] as const) {
@@ -19,11 +20,30 @@ for (const ruleset of ["5e2014", "5e2024"] as const) {
     { classes: [] }, { combat: {} }, { id: "" }, { attacks: [{}] }, { inventory: [null] },
   ]) assert.throws(() => readCharacter({ ...character, ...change }));
   assert.throws(() => readCharacter({ schema: character.schema }));
+  const first = { ...character.classes[0], classResourceId: "fighter", level: 12 };
+  const importWith = (classResourceId: string, level: number, id = "second") => readArchive(new File([JSON.stringify({
+    app: "PCSheet", character: { ...character, classes: [first, { ...first, id, classResourceId, level }] },
+  })], "pc.json"));
+  await assert.rejects(importWith("wizard", 1, first.id), /ID 重复/);
+  await assert.rejects(importWith("fighter", 1), /重复职业/);
+  await assert.rejects(importWith("wizard", 9), /总等级/);
+  assert.equal((await importWith("wizard", 8)).classes.length, 2);
 }
 
 const core = { schema: RESOURCE_SCHEMA, id: "core", name: "基础书", enabled: true, version: "1", entries: [] };
 const external = { ...core, id: "user", name: "个人", enabled: false };
 const library = { schema: LIBRARY_SCHEMA, packs: [{ ...core, name: "更新版", enabled: false }, external] };
+{
+  const [old] = readResourceFiles([core]);
+  const prior = { edition: "old", fingerprints: { core: bookFingerprint(old) } };
+  const next = { ...library, previous: { edition: "middle", fingerprints: { core: "changed", user: "added" } }, ancestors: [prior] };
+  assert.deepEqual(installEdition([], next, "middle"), []);
+  const [updated] = installEdition([{ ...old, enabled: false }], next, "old");
+  assert.equal(updated.name, "更新版");
+  assert.equal(updated.enabled, false);
+  assert.equal(installEdition([{ ...old, name: "自订" }], next, "old")[0].name, "自订");
+  assert.deepEqual(installEdition([], next, "old").map(p => p.id), ["user"]);
+}
 const merged = mergePacks([core], readResourceFiles([library]));
 assert.deepEqual(merged.map((p) => [p.name, p.enabled]), [["更新版", false], ["个人", false]]);
 assert.deepEqual(mergePacks(merged, readResourceFiles([library])), merged);

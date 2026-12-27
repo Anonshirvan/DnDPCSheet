@@ -3,9 +3,10 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.7. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
+import { resolveAttunements } from "./attunement";
 import type { AbilityKey, CasterLevelMode, CharacterData, ClassResourceData, CounterRuleContext, DerivedStatTarget, DerivedWeaponAttack, EffectiveSubclass, EquipmentDerivedStats, EquipmentEffectDefinition, EquipmentEffectState, InventoryEntry, InventoryWeightSummary, LedgerSummary, RecoveryTrigger, ResourceCounter, ResourceEntry, ResourceFeatureDefinition, RaceResourceData, Ruleset, ScalingValue, SpellcastingFeatureDefinition, SpellSource, SubclassResourceData } from "./types";
-import { modifier } from "./data";
+import { modifier, signed } from "./data";
 import { evaluateFormula, type FormulaVariables } from "./formula";
 
 export const armorCategoryDefaults = {
@@ -88,7 +89,10 @@ function rawScalingValue(value: ScalingValue, context: CounterRuleContext) {
   if (value.kind === "proficiencyBonus") base = context.proficiencyBonus;
   if (value.kind === "abilityModifier") base = context.abilityModifiers[value.ability || "int"];
   if (value.kind === "characterLevel") base = context.characterLevel;
-  if (value.kind === "classLevel") base = context.classLevels[value.classKey || ""] || 0;
+  if (value.kind === "classLevel") {
+    const level = context.classLevels[value.classKey || ""] || 0;
+    base = value.byLevel?.[level] ?? level;
+  }
   if (value.kind === "formula") {
     base = evaluateFormula(value.formula || "", {
       ...context.abilityModifiers,
@@ -131,6 +135,11 @@ function equipmentActivationReason(item: InventoryEntry, requiresAttunement: boo
   return "";
 }
 
+// The mundane armor or weapon still works before attunement.
+export function equipmentMagicBonus(item: InventoryEntry, bonus?: number) {
+  return item.requiresAttunement && !item.attuned ? 0 : bonus ?? 0;
+}
+
 export function wearsArmor(item: InventoryEntry) {
   return !!item.armorEffect && !equipmentActivationReason(item, item.armorEffect.requiresAttunement);
 }
@@ -139,6 +148,15 @@ interface ActiveEquipmentModifier {
   item: InventoryEntry;
   effect: EquipmentEffectDefinition;
   order: number;
+}
+
+function applyModifier(current: number, operation: EquipmentEffectDefinition["operation"], amount: number) {
+  switch (operation) {
+    case "add": return current + amount;
+    case "setBase": return amount;
+    case "minimum": return Math.max(current, amount);
+    case "maximum": return Math.min(current, amount);
+  }
 }
 
 function applyEquipmentModifiers(
@@ -152,58 +170,35 @@ function applyEquipmentModifiers(
     left.effect.priority - right.effect.priority || left.order - right.order)) {
     const amount = evaluateModifierValue(effect.value, context);
     const current = result[effect.target];
-    if (effect.operation === "add") result[effect.target] = current + amount;
-    if (effect.operation === "setBase") result[effect.target] = amount;
-    if (effect.operation === "minimum") result[effect.target] = Math.max(current, amount);
-    if (effect.operation === "maximum") result[effect.target] = Math.min(current, amount);
+    result[effect.target] = applyModifier(current, effect.operation, amount);
     if (effect.target === "armorClass")
       armorModifiers.push({ name: item.name, delta: result.armorClass - current });
   }
   return { ...result, armorModifiers };
 }
 
-export function equipmentDerivedStats(
-  character: CharacterData,
-  context: CounterRuleContext,
-): EquipmentDerivedStats {
-  const effectStates: EquipmentEffectState[] = [];
-  const armorCandidates = character.inventory.flatMap((item, order) => {
-    if (!item.armorEffect) return [];
-    const reason = equipmentActivationReason(item, item.armorEffect.requiresAttunement);
-    if (reason) {
-      effectStates.push({
-        key: equipmentEffectKey(item.id, item.armorEffect.id),
-        itemId: item.id,
-        itemName: item.name,
-        effectId: item.armorEffect.id,
-        active: false,
-        reason,
-      });
-      return [];
-    }
-    return [{ item, effect: item.armorEffect, order }];
-  }).sort((left, right) =>
-    right.effect.priority - left.effect.priority
-    || right.effect.baseArmorClass - left.effect.baseArmorClass
-    || left.order - right.order);
-  const selectedArmor = armorCandidates.at(0);
-  for (const candidate of armorCandidates) {
-    const active = candidate === selectedArmor;
-    effectStates.push({
-      key: equipmentEffectKey(candidate.item.id, candidate.effect.id),
-      itemId: candidate.item.id,
-      itemName: candidate.item.name,
-      effectId: candidate.effect.id,
-      active,
-      reason: active ? "生效中" : `未采用（已使用 ${selectedArmor?.item.name || "其它护甲"}）`,
-    });
-  }
-
+function activeEffects(
+  inventory: InventoryEntry[], context: CounterRuleContext, effectStates: EquipmentEffectState[],
+  armored = false,
+) {
+  const isShield = (e: EquipmentEffectDefinition) =>
+    e.target === "armorClass" && (e.stackingKey === "shield-ac" || e.id === "shield-ac");
+  const shield = inventory.find(i => i.effects.some(e => isShield(e) && !equipmentActivationReason(i, e.requiresAttunement)));
+  const inactiveReason = (item: InventoryEntry, effect: EquipmentEffectDefinition) => {
+    const reason = equipmentActivationReason(item, effect.requiresAttunement);
+    if (reason) return reason;
+    if (shield && item !== shield && item.effects.some(isShield)) return "已使用其他盾牌";
+    if (armored && (effect.condition === "noArmor" || effect.condition === "noArmorOrShield")) return "已着装护甲";
+    if (shield && effect.condition === "noArmorOrShield") return "已使用盾牌";
+    if (effect.condition === "clericOrPaladin" && !(context.classLevels.cleric || context.classLevels.paladin))
+      return "需要牧师或圣武士职业";
+    return "";
+  };
   const candidates: ActiveEquipmentModifier[] = [];
   const stackingWinners = new Map<string, ActiveEquipmentModifier>();
-  for (const [order, item] of character.inventory.entries()) {
+  for (const [order, item] of inventory.entries()) {
     for (const effect of item.effects) {
-      const reason = equipmentActivationReason(item, effect.requiresAttunement);
+      const reason = inactiveReason(item, effect);
       const candidate = { item, effect, order };
       if (!reason && effect.stackingKey) {
         const current = stackingWinners.get(effect.stackingKey);
@@ -211,9 +206,9 @@ export function equipmentDerivedStats(
       }
     }
   }
-  for (const [order, item] of character.inventory.entries()) {
+  for (const [order, item] of inventory.entries()) {
     for (const effect of item.effects) {
-      let reason = equipmentActivationReason(item, effect.requiresAttunement);
+      let reason = inactiveReason(item, effect);
       const winner = effect.stackingKey ? stackingWinners.get(effect.stackingKey) : undefined;
       if (!reason && winner && (winner.item.id !== item.id || winner.effect.id !== effect.id)) {
         reason = `同类效果已由 ${winner.item.name} 提供`;
@@ -233,9 +228,69 @@ export function equipmentDerivedStats(
     }
   }
 
+  return candidates;
+}
+
+function attunedInventory(character: CharacterData, context: CounterRuleContext) {
+  const level = context.classLevels.artificer ?? 0;
+  let limit = level >= 18 ? 6 : level >= 14 ? 5 : level >= 10 ? 4 : 3;
+  const inventory = character.inventory;
+  // Imported packs may grant extra slots. A suspended item cannot grant
+  // itself a slot. Only active effects participate in the second pass.
+  if (inventory.some(i => i.effects.some(e => e.target === "attunementLimit"))) {
+    const effects = activeEffects(resolveAttunements(inventory, limit).items, context, [])
+      .filter(({ effect }) => effect.target === "attunementLimit")
+      .sort((a, b) => a.effect.priority - b.effect.priority || a.order - b.order);
+    for (const { effect } of effects)
+      limit = applyModifier(limit, effect.operation, evaluateModifierValue(effect.value, context));
+    limit = Math.max(0, Math.floor(limit));
+  }
+  return { ...resolveAttunements(inventory, limit), limit };
+}
+
+export function equipmentDerivedStats(
+  character: CharacterData,
+  context: CounterRuleContext,
+): EquipmentDerivedStats {
+  const effectStates: EquipmentEffectState[] = [];
+  const attunements = attunedInventory(character, context);
+  const armorCandidates = attunements.items.flatMap((item, order) => {
+    if (!item.armorEffect) return [];
+    const reason = equipmentActivationReason(item, item.armorEffect.requiresAttunement);
+    if (reason) {
+      effectStates.push({
+        key: equipmentEffectKey(item.id, item.armorEffect.id),
+        itemId: item.id,
+        itemName: item.name,
+        effectId: item.armorEffect.id,
+        active: false,
+        reason,
+      });
+      return [];
+    }
+    const baseArmorClass = item.armorEffect.baseArmorClass + equipmentMagicBonus(item, item.armorEffect.magicBonus);
+    return [{ item, effect: { ...item.armorEffect, baseArmorClass }, order }];
+  }).sort((left, right) =>
+    right.effect.priority - left.effect.priority
+    || right.effect.baseArmorClass - left.effect.baseArmorClass
+    || left.order - right.order);
+  const selectedArmor = armorCandidates.at(0);
+  for (const candidate of armorCandidates) {
+    const active = candidate === selectedArmor;
+    effectStates.push({
+      key: equipmentEffectKey(candidate.item.id, candidate.effect.id),
+      itemId: candidate.item.id,
+      itemName: candidate.item.name,
+      effectId: candidate.effect.id,
+      active,
+      reason: active ? "生效中" : `未采用（已使用 ${selectedArmor?.item.name || "其它护甲"}）`,
+    });
+  }
+
+  const method = selectedArmor?.effect.armorCategory ?? character.combat.armorCategory;
+  const candidates = activeEffects(attunements.items, context, effectStates, ["light", "medium", "heavy"].includes(method));
   const shieldActive = candidates.some(({ effect }) => effect.target === "armorClass" &&
     (effect.stackingKey === "shield-ac" || effect.id === "shield-ac"));
-  const method = selectedArmor?.effect.armorCategory ?? character.combat.armorCategory;
   // A shield suspends the monk's calculation but leaves ordinary unarmored AC and the shield bonus.
   const armorCategory = method === "monk" && shieldActive ? "unarmored" : method;
   const preset = armorCategoryDefaults[method];
@@ -245,29 +300,42 @@ export function equipmentDerivedStats(
   const armorDexterity = armorMaxDex === 0 ? 0 : Math.min(modifier(scores.dex), armorMaxDex);
   const armorAbilityBonus = armorCategory === "barbarian" ? modifier(scores.con)
     : armorCategory === "monk" ? modifier(scores.wis) : 0;
+  const artificerLevel = context.classLevels.artificer ?? 0;
   const values = applyEquipmentModifiers({
     armorClass: armorBase + armorDexterity + armorAbilityBonus,
     speed: character.combat.speed,
     proficiencyBonus: context.proficiencyBonus,
     initiative: 0,
-    maxHp: calculateMaxHp(character),
-    attunementLimit: 3,
-  }, candidates, context);
+    maxHp: calculateMaxHp(character) + (context.featureHp ?? 0),
+    attunementLimit: attunements.limit,
+    savingThrows: 0,
+    abilityChecks: 0,
+    spellAttacks: 0,
+    spellSaveDCs: 0,
+  }, candidates.filter(({ effect }) => effect.target !== "attunementLimit"), context);
   return {
-    armorClass: values.armorClass,
+    armorClass: values.armorClass + (context.racialArmorBonus ?? 0),
     armorBase,
     armorCategory,
     armorMaxDex,
     armorDexterity,
     armorAbilityBonus,
-    armorModifiers: values.armorModifiers,
+    armorModifiers: context.racialArmorBonus
+      ? [...values.armorModifiers, { name: "种族", delta: context.racialArmorBonus }] : values.armorModifiers,
     armorSource: selectedArmor?.item.name,
     shieldActive,
     speed: Math.max(0, values.speed),
     proficiencyBonus: Math.max(0, values.proficiencyBonus),
     initiative: values.initiative,
+    savingThrows: values.savingThrows +
+      (character.ruleset === "5e2014" && artificerLevel >= 20 ? attunements.active.length : 0),
+    spellAttacks: values.spellAttacks,
+    spellSaveDCs: values.spellSaveDCs,
+    abilityChecks: values.abilityChecks,
     maxHp: Math.max(1, values.maxHp),
-    attunementLimit: Math.max(0, Math.floor(values.attunementLimit)),
+    attunementLimit: attunements.limit,
+    attunementCount: attunements.active.length,
+    blockedAttunements: attunements.blocked,
     effectStates,
   };
 }
@@ -300,13 +368,15 @@ export function recoverCounters(
     if (available && !available.has(counter.id)) return counter;
     const maximum = counterMaximum(counter, context);
     let current = Math.max(0, Math.min(maximum, counter.current));
+    let excessSpent = counter.excessSpent;
     for (const recovery of counter.recoveries) {
       if (!active.has(recovery.trigger)) continue;
       current = recovery.amount === "all"
         ? maximum
         : Math.min(maximum, current + safeScalingValue(recovery.amount, context));
+      if (current > 0 || recovery.amount === "all") excessSpent = undefined;
     }
-    return { ...counter, current };
+    return { ...counter, current, excessSpent };
   });
 }
 
@@ -317,9 +387,10 @@ export function recoverSpellFreeUses(
   const active = new Set(triggers);
   return sources.map((source) => ({
     ...source,
+    spentArcana: active.has("longRest") ? undefined : source.spentArcana,
     spells: source.spells.map((spell) =>
       active.has(spell.freeUsesRecovery)
-        ? { ...spell, freeUsesCurrent: spell.freeUsesMax }
+        ? { ...spell, excessSpent: undefined, freeUsesCurrent: spell.freeUsesMax }
         : spell,
     ),
   }));
@@ -336,15 +407,21 @@ export function countersGrantedByFeatures(
   for (const feature of features) {
     if (feature.level > availableLevel) continue;
     for (const grant of feature.counterGrants || []) {
+      if (grant.throughLevel !== undefined && availableLevel > grant.throughLevel) continue;
       const id = `auto-counter:${scope}:${feature.id}:${grant.id}`;
       const counter: ResourceCounter = {
-        ...grant,
+        name: grant.name,
+        maximum: grant.maximum,
+        recoveries: grant.recoveries.filter(r => (!r.fromLevel || r.fromLevel <= availableLevel) &&
+          (!r.requiresAttunement || (context.attunementCount ?? 0) > 0))
+          .map(({ trigger, amount }) => ({ trigger, amount })),
         id,
         source: `${source} · ${feature.name}`,
         sourceRef: id,
         current: 0,
       };
       counter.current = counterMaximum(counter, context);
+      counter.lastMaximum = counter.current;
       counters.push(counter);
     }
   }
@@ -489,8 +566,12 @@ export function weaponAttackAbility(item: InventoryEntry, context: CounterRuleCo
 }
 
 const simpleWeapons = new Set([
-  "club", "dagger", "greatclub", "handaxe", "javelin", "light-hammer", "mace",
+  "pitchfork", "club", "dagger", "greatclub", "handaxe", "javelin", "light-hammer", "mace",
   "quarterstaff", "sickle", "spear", "dart", "light-crossbow", "shortbow", "sling",
+]);
+const optionalFirearms = new Set([
+  "pistol", "musket", "automatic-pistol", "revolver", "hunting-rifle", "automatic-rifle",
+  "shotgun", "laser-pistol", "antimatter-rifle", "laser-rifle",
 ]);
 const martialClasses = new Set(["barbarian", "fighter", "paladin", "ranger"]);
 
@@ -503,11 +584,18 @@ export function automaticWeaponProficiency(
   const weapon = item.weaponEffect?.weaponKey;
   if (!weapon) return undefined;
   if (originWeapons.includes(weapon)) return true;
+  if (!modern && optionalFirearms.has(weapon)) return undefined;
+  if (weapon === "longsword" && item.name === "阳炎剑" &&
+      (originWeapons.includes("shortsword") || classKeys.includes("monk"))) return true;
+  if (originWeapons.includes("martial") ||
+      (originWeapons.includes("martial-ranged") && item.weaponEffect?.ranged) ||
+      (originWeapons.includes("bladesong") && !item.weaponEffect?.ranged &&
+        !/双手|重型|two.handed|heavy/i.test(item.weaponEffect?.propertiesText ?? ""))) return true;
   const simple = simpleWeapons.has(weapon);
   const classes = classKeys.map(key => key ?? "");
   const first = classes[0];
   if (classes.some(c => martialClasses.has(c))) return true;
-  if (!["bard","cleric","druid","monk","rogue","sorcerer","warlock","wizard"].includes(first))
+  if (!["artificer","bard","cleric","druid","monk","rogue","sorcerer","warlock","wizard"].includes(first))
     return undefined;
   if (modern) {
     const light = ["scimitar", "shortsword", "hand-crossbow"].includes(weapon);
@@ -518,7 +606,7 @@ export function automaticWeaponProficiency(
     if (classes.includes("warlock") && simple) return true;
     if (["bard", "rogue"].includes(first) &&
         (simple || ["hand-crossbow", "longsword", "rapier", "shortsword"].includes(weapon))) return true;
-    if (first === "cleric" && simple) return true;
+    if ((first === "artificer" || first === "cleric") && simple) return true;
     if (["wizard", "sorcerer"].includes(first) &&
         ["dagger", "dart", "sling", "quarterstaff", "light-crossbow"].includes(weapon)) return true;
     if (first === "druid" && ["club", "dagger", "dart", "javelin", "mace",
@@ -538,13 +626,15 @@ export function derivedWeaponAttacks(
   classKeys?: (string | undefined)[],
   originWeapons?: string[],
 ): DerivedWeaponAttack[] {
-  return character.inventory.filter(weaponIsActive).map((item) => {
+  return attunedInventory(character, context).items.filter(weaponIsActive).map((item) => {
     const weapon = item.weaponEffect!;
     const ability = weaponAttackAbility(item, context);
-    const abilityModifier = context.abilityModifiers[ability];
+    const magicBonus = equipmentMagicBonus(item, weapon.magicBonus);
+    const attackModifier = context.abilityModifiers[ability] + magicBonus;
     const proficient = item.weaponProficient ?? automaticWeaponProficiency(character, item, classKeys, originWeapons);
     const notes = [
       proficient === undefined ? "熟练待确认（已计入）" : proficient ? "熟练" : "不熟练",
+      magicBonus ? "魔法加值 " + signed(magicBonus) : "",
       weapon.propertiesText,
       weapon.range ? `射程 ${weapon.range}` : "",
     ].filter(Boolean).join(" · ");
@@ -552,10 +642,10 @@ export function derivedWeaponAttacks(
       itemId: item.id,
       name: item.name,
       ability,
-      bonus: abilityModifier + (proficient === false ? 0 : context.proficiencyBonus),
-      damage: damageWithModifier(weapon.damage, abilityModifier),
+      bonus: attackModifier + (proficient === false ? 0 : context.proficiencyBonus),
+      damage: damageWithModifier(weapon.damage, attackModifier),
       versatileDamage: weapon.versatileDamage
-        ? damageWithModifier(weapon.versatileDamage, abilityModifier)
+        ? damageWithModifier(weapon.versatileDamage, attackModifier)
         : undefined,
       damageType: weapon.damageType,
       notes,
@@ -646,12 +736,13 @@ export function spellSelectionStats(
     : casting?.preparedSpells?.[level] ?? context?.data?.preparedSpells?.[level]);
   const spells = source.spells;
   return {
-    cantripCount: spells.filter(s => s.level === 0 && !s.alwaysPrepared).length,
+    cantripCount: spells.filter(s => s.level === 0 && (!s.alwaysPrepared || s.countsAs === "cantrip")).length,
     cantripLimit: casting?.cantripsKnown?.[level],
-    bonusCantrips: spells.filter(s => s.level === 0 && s.alwaysPrepared).length,
-    preparedCount: spells.filter(s => s.level > 0 && !s.alwaysPrepared && (knownOnly || s.prepared)).length,
+    bonusCantrips: spells.filter(s => s.level === 0 && s.alwaysPrepared && !s.countsAs).length,
+    preparedCount: spells.filter(s => s.countsAs === "known" || (s.level > 0 && !s.alwaysPrepared && (knownOnly || s.prepared))).length,
     preparedLimit,
-    alwaysPreparedCount: spells.filter(s => s.level > 0 && s.alwaysPrepared).length,
+    alwaysPreparedCount: spells.filter(s => s.level > 0 && s.alwaysPrepared && !s.arcanum && !s.grantedKnown && !s.countsAs).length,
+    grantedKnownCount: spells.filter(s => s.level > 0 && s.grantedKnown && !s.countsAs).length,
     knownOnly,
   };
 }
@@ -714,6 +805,11 @@ export function effectiveSubclassesForClass(classEntry: ResourceEntry | undefine
         packId: entry.packId,
         packName: entry.packName,
         packRequires: entry.packRequires,
+        grantAbility: data.grantAbility,
+        spellListExpansion: data.spellListExpansion,
+        spellChoices: data.spellChoices,
+        schoolRestriction: data.schoolRestriction,
+        terrainLabel: typeof data.terrainLabel === "string" ? data.terrainLabel : undefined,
         expandedSpells: data.expandedSpells || [],
         features: data.features.map((feature) => ({
           ...feature,
@@ -732,5 +828,8 @@ export function spellcastingFeatureForClass(data: ClassResourceData | null, subc
   const activeSubclass = boundedLevel >= subclassLevelForClass(data) ? subclass : undefined;
   const feature = [...data.features, ...(activeSubclass?.features || [])]
     .find((entry) => entry.level <= boundedLevel && entry.spellcasting);
-  return feature?.spellcasting || null;
+  if (feature?.spellcasting) return feature.spellcasting;
+  if (activeSubclass?.grantAbility && activeSubclass.expandedSpells.some(s => s.level <= boundedLevel))
+    return { mode: "none", ability: activeSubclass.grantAbility };
+  return null;
 }

@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.6. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
 import type { RefObject } from "react";
 import type { DiceExportInput } from "../export";
 import type { FormulaVariables } from "../formula";
@@ -71,6 +71,7 @@ export interface SheetViewModel {
   setCounterModalId: (id: string | null) => void;
   setShowHpModal: (show: boolean) => void;
   setShowSpellSourceModal: (show: boolean) => void;
+  spellChoices: Map<string, import("../spell-sources").SourceOptions>;
   setPendingSpellSourceId: (id: string | null) => void;
   setPendingFeatureSectionRef: (ref: string | null) => void;
   setPendingItemCategory: (category: ItemCategory | null) => void;
@@ -120,6 +121,7 @@ export interface SheetViewModel {
   followOriginSpeed: () => void;
   selectedBackground: ResourceEntry | undefined;
   backgroundGrants: BackgroundGrantsDefinition | undefined;
+  raceGrantedSkills: Set<SkillKey>;
   backgroundGrantedSkills: Set<SkillKey>;
   classSummary: ClassSummaryEntry[];
   raceDisplay: string;
@@ -127,7 +129,7 @@ export interface SheetViewModel {
   subclassDisplay: string;
   raceGrantedFeatures: SheetEntry[];
   backgroundGrantedFeatures: SheetEntry[];
-  backgroundFeatEntries: SheetEntry[];
+  backgroundFeatEntries: CharacterData["feats"];
   classGrantedFeatures: (selectionId: string) => SheetEntry[];
   activeSpecialAbilityGrants: Array<{
     grant: SpecialAbilityGrantDefinition;
@@ -135,7 +137,7 @@ export interface SheetViewModel {
   }>;
   updateClassSelection: (
     selectionId: string,
-    patch: Partial<Pick<ClassSelection, "classResourceId" | "classPackId" | "level" | "subclassId" | "subclassPackId">>,
+    patch: Partial<Pick<ClassSelection, "classResourceId" | "classPackId" | "level" | "subclassId" | "subclassPackId" | "terrain">>,
   ) => void;
   addClassSelection: () => void;
   removeClassSelection: (selectionId: string) => void;

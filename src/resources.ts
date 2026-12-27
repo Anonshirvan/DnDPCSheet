@@ -3,9 +3,9 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.9. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
 import { validateResourceData } from "./resource-validation";
-import type { ClassResourceData, ArmorEquipmentEffectDefinition, BackgroundGrantsDefinition, ContainerDefinition, EffectiveSubclass, EquipmentEffectDefinition, ExpandedSpellDefinition, ItemCategory, ResourceEntry, ResourcePack, ResourceType, Ruleset, WeaponEffectDefinition } from "./types";
+import type { CounterRuleContext, ClassResourceData, ArmorEquipmentEffectDefinition, BackgroundGrantsDefinition, ContainerDefinition, EffectiveSubclass, EquipmentEffectDefinition, ExpandedSpellDefinition, ItemCategory, ResourceEntry, ResourcePack, ResourceType, Ruleset, WeaponEffectDefinition } from "./types";
 import { LIBRARY_SCHEMA, RESOURCE_SCHEMA } from "./schema";
 import { normalizeArmorEquipmentEffect, normalizeBackgroundGrants, normalizeContainer, normalizeEquipmentEffectDefinitions, normalizeWeaponEffect } from "./data";
 
@@ -94,6 +94,44 @@ export function mergePacks(current: ResourcePack[], imports: ResourcePack[]): Re
 
 export function bundledLibrary() {
   return document.getElementById("pcsheet-books");
+}
+
+// A content comparison for upgrading known editions, excluding the user's
+// switch. This is not the authenticity check (the build pins the library).
+export function bookFingerprint(pack: ResourcePack) {
+  const text = JSON.stringify({ ...pack, enabled: true });
+  let a = 2166136261, b = 5381;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    a = Math.imul(a ^ code, 16777619);
+    b = Math.imul(b, 33) ^ code;
+  }
+  return [text.length, a >>> 0, b >>> 0].join("-");
+}
+
+interface Edition { edition: string; fingerprints: Record<string, string> }
+interface EditionHistory { previous?: Edition; ancestors?: Edition[] }
+
+export function priorEditions(library: EditionHistory) {
+  return [...(library.previous ? [library.previous] : []), ...(library.ancestors ?? [])];
+}
+
+export function installEdition(current: ResourcePack[], library: EditionHistory, installedEdition?: string) {
+  const prior = priorEditions(library);
+  const installed = prior.find(item => item.edition === installedEdition)?.fingerprints;
+  const next = new Map(readResourceFiles([library]).map(pack => [pack.id, pack]));
+  const result = current.map(pack => {
+    const update = next.get(pack.id);
+    next.delete(pack.id);
+    if (!update) return pack;
+    const fingerprint = bookFingerprint(pack);
+    if (!prior.some(item => item.fingerprints[pack.id] === fingerprint)) return pack;
+    return { ...update, enabled: pack.enabled };
+  });
+  for (const pack of next.values()) {
+    if (!installed || !Object.hasOwn(installed, pack.id)) result.push(pack);
+  }
+  return result;
 }
 
 export function addMissingBooks(current: ResourcePack[]): ResourcePack[] {
@@ -263,31 +301,40 @@ function bookSpell(candidates: ResourceEntry[], owner?: Pick<ResourceEntry, "pac
   return fromClass || (candidates.length === 1 ? candidates[0] : undefined);
 }
 
+export type SpellGrant = ResourceEntry & { grantedKnown?: boolean; grantedUses?: number; grantedRecovery?: "shortRest" | "longRest"; countsAs?: "known" | "cantrip" };
+
 export function classSpellGrants(
   level: number, resource: ResourceEntry | undefined, data: ClassResourceData | null,
-  subclass: EffectiveSubclass | undefined, spells: ResourceEntry[],
+  subclass: EffectiveSubclass | undefined, spells: ResourceEntry[], terrain?: string,
+  context?: CounterRuleContext,
 ) {
-  const fixedIds = new Set(data?.features.filter(feature => feature.level <= level)
-    .flatMap(feature => feature.spells ?? []));
-  const fixed: ResourceEntry[] = [];
-  for (const id of fixedIds) {
+  const fixedIds = new Map(data?.features.filter(feature => feature.level <= level)
+    .flatMap(feature => (feature.spells ?? []).map(id => [id, feature.freeUsesByLevel?.[level]] as const)));
+  const fixed: SpellGrant[] = [];
+  for (const [id, grantedUses] of fixedIds) {
     const candidates = spells.filter(entry => entry.id === id && resourceRuleset(entry) === data?.ruleset);
     const spell = bookSpell(candidates, resource);
-    if (spell) fixed.push(spell);
+    if (spell) fixed.push({ ...spell, grantedUses });
   }
-  const expanded = subclass?.expandedSpells.filter(g => g.alwaysPrepared && g.level <= level) ?? [];
+  const expanded = subclass?.expandedSpells.filter(g => g.alwaysPrepared && g.level <= level &&
+    (!g.terrain || g.terrain === terrain)) ?? [];
   const resolved = subclass ? resolveExpandedSpellResources(expanded, subclass, resource, spells) : [];
-  return {
-    entries: [...fixed, ...resolved.map(grant => grant.resource)],
-    complete: fixed.length === fixedIds.size && resolved.length === expanded.length,
-  };
+  const entries: SpellGrant[] = resolved.map(({ resource, definition }) => {
+    const uses = definition.freeUsesFromLevel && level < definition.freeUsesFromLevel ? undefined : definition.freeUses;
+    return { ...resource, grantedKnown: definition.grantedKnown || undefined,
+      grantedUses: typeof uses === "string"
+        ? Math.max(1, (uses === "pb" ? context?.proficiencyBonus : context?.abilityModifiers[uses]) ?? 1)
+        : uses };
+  });
+  return { entries: [...fixed, ...entries], complete: fixed.length === fixedIds.size && resolved.length === expanded.length };
 }
 
+const renamed = new Map([["印记斩", "闪耀斩"], ["造水/枯水术", "造水术/枯水术"]]);
 const normalizedSpellName = (value: string) => value.toLocaleLowerCase("zh-CN").replace(/[^a-z0-9\u3400-\u9fff]/g, "");
 
 export function resolveExpandedSpellResources(
   definitions: ExpandedSpellDefinition[],
-  subclass: EffectiveSubclass,
+  subclass: Pick<EffectiveSubclass, "adapted" | "packId" | "packRequires">,
   classResource: ResourceEntry | undefined,
   spellResources: ResourceEntry[],
 ) {
@@ -296,10 +343,21 @@ export function resolveExpandedSpellResources(
       subclass, classResource?.packId);
     if (!referenced) return [];
     const targetRuleset = resourceRuleset(classResource);
+    const targetName = normalizedSpellName(renamed.get(referenced.name) ?? referenced.name);
     const target = subclass.adapted
       ? bookSpell(spellResources.filter(entry => (entry.packId === classResource?.packId || resourceRuleset(entry) === targetRuleset) &&
-          normalizedSpellName(entry.name) === normalizedSpellName(referenced.name)), classResource)
+          normalizedSpellName(entry.name) === targetName), classResource)
       : undefined;
     return [{ definition, referenced, resource: target || referenced }];
   });
+}
+
+export function originSpellOptions(origin: ResourceEntry, caster: ResourceEntry, spells: ResourceEntry[]) {
+  const ids = origin.data?.spellListAdditions;
+  if (!Array.isArray(ids)) return [];
+  const definitions = ids.filter(id => typeof id === "string")
+    .map(spellId => ({ spellId, level: 1, alwaysPrepared: false }));
+  const owner = { packId: origin.packId, packRequires: origin.packRequires,
+    adapted: resourceRuleset(origin) !== resourceRuleset(caster) };
+  return resolveExpandedSpellResources(definitions, owner, caster, spells);
 }

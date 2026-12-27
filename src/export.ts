@@ -3,9 +3,10 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.9. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
+import { assertImportClasses } from "./character-grants";
 import { readCharacter } from "./data";
-import type { AbilityKey, CharacterData, CharacterExport, ProficiencyLevel, SkillKey } from "./types";
+import type { AbilityKey, CharacterData, CharacterExport, ResourceEntry, ProficiencyLevel, SkillKey } from "./types";
 
 const maxArchiveBytes = 32 * 1024 * 1024;
 
@@ -26,7 +27,7 @@ export async function archiveBlob(payload: CharacterExport): Promise<Blob> {
   return new Response(compressed, { headers: { "Content-Type": "application/gzip" } }).blob();
 }
 
-export async function readArchive(file: File): Promise<CharacterData> {
+export async function readArchive(file: File, classes: ResourceEntry[] = []): Promise<CharacterData> {
   const header = new Uint8Array(await file.slice(0, 2).arrayBuffer());
   const gzip = header[0] === 0x1f && header[1] === 0x8b;
   if (!gzip) checkArchiveSize(file.size);
@@ -52,7 +53,9 @@ export async function readArchive(file: File): Promise<CharacterData> {
     throw new Error("角色档案已损坏或格式无效");
   }
   if (parsed?.app !== "PCSheet") throw new Error("角色档案格式无效");
-  return readCharacter(parsed.character);
+  const pc = readCharacter(parsed.character);
+  assertImportClasses(pc, classes);
+  return pc;
 }
 
 // 导出格式复刻参考 XLSM 隐藏“录卡”表的拼接公式：

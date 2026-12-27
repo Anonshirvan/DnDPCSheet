@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.9. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
 import { copyFile, readFile, readdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
 
@@ -18,12 +18,18 @@ if (!source.includes(version) || !source.includes('id="license-notices"') ||
   throw new Error("单文件构建缺少版本号、许可声明或内联脚本");
 }
 const bundled = source.match(/<script type="application\/json" id="pcsheet-books"[^>]*>([\s\S]*?)<\/script>/);
+let bookSummary = "未提供书库，已构建空库版";
 if (bundled) {
   const { schema, packs } = JSON.parse(bundled[1]);
-  if (schema !== "pcsheet.resources/library-v1" || packs.length !== 42 ||
-      new Set(packs.map(pack => pack.id)).size !== 42 ||
-      packs.reduce((sum, pack) => sum + pack.entries.length, 0) !== 3295)
+  if (schema !== "pcsheet.resources/library-v1" || !packs.length ||
+      new Set(packs.map(pack => pack.id)).size !== packs.length ||
+      packs.some(pack => !pack.entries.length))
     throw new Error("内置书库不完整");
+  const original = JSON.parse(await readFile("resources/DnDPCSheet.library.json", "utf8"));
+  if (JSON.stringify(original) !== JSON.stringify(JSON.parse(bundled[1])))
+    throw new Error("内置书库与构建输入不一致");
+  bookSummary = "内置 " + packs.length + " 本书，共 " +
+    packs.reduce((sum, pack) => sum + pack.entries.length, 0) + " 条";
 }
 const app = bundled ? source.replace(bundled[0], "") : source;
 if (/\.resources\.json/.test(app) || Buffer.byteLength(app) > 800_000)
@@ -43,5 +49,5 @@ const name = "DnD5E半自动角色卡.html";
 await copyFile(dir + "/index.html", dir + "/" + name);
 if ((await readdir(dir)).some(file => file !== name && file !== "index.html"))
   throw new Error("输出目录有额外文件，请检查后再分发");
-console.log(bundled ? "内置 42 本书，共 3295 条" : "未提供书库，已构建空库版");
+console.log(bookSummary);
 console.log("PCSheet v" + version, "SHA-256", createHash("sha256").update(html).digest("hex"));

@@ -3,7 +3,8 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.7. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
+import { SpellSelections } from "../spell-selections";
 import { Icon } from "../icons";
 import { Field, TextArea, PageTitle, Panel, EmptyState, AddEntryButton } from "../primitives";
 import { casterLevelModeLabels, recoveryTriggerLabels } from "../meta";
@@ -72,11 +73,11 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
         8 +
         proficiency +
         abilityMod(source.ability) +
-        safeBonus(source.dcAdjustment, formulaVariables);
+        sheet.equipmentStats.spellSaveDCs + safeBonus(source.dcAdjustment, formulaVariables);
       const attack =
         proficiency +
         abilityMod(source.ability) +
-        safeBonus(source.attackAdjustment, formulaVariables);
+        sheet.equipmentStats.spellAttacks + safeBonus(source.attackAdjustment, formulaVariables);
       const pact =
         source.kind === "pact" ? pactSlotProgression(source.casterLevel) : null;
       const classContext = classSummary.find(
@@ -84,8 +85,9 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
       );
       const {
         cantripCount, cantripLimit, bonusCantrips, preparedCount, preparedLimit,
-        alwaysPreparedCount, knownOnly,
+        alwaysPreparedCount, grantedKnownCount, knownOnly,
       } = spellSelectionStats(source, classContext, abilityMod(source.ability));
+      const options = sheet.spellChoices.get(source.id);
       const sorted = [...source.spells].sort(
         (a, b) => a.level - b.level || a.name.localeCompare(b.name, "zh-CN"),
       );
@@ -94,8 +96,8 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
       ]);
       for (const spell of sorted) {
         const label = !spell.level
-          ? spell.alwaysPrepared ? "赠送戏法" : "已知戏法"
-          : spell.alwaysPrepared ? "始终准备"
+          ? spell.countsAs === "known" ? "计入已知" : spell.alwaysPrepared && !spell.countsAs ? "赠送戏法" : "已知戏法"
+          : spell.arcanum ? "玄奥秘法" : spell.countsAs ? "计入已知" : spell.grantedKnown ? "额外已知" : spell.alwaysPrepared ? "始终准备"
           : !knownOnly && spell.prepared ? "已准备"
           : spell.level + " 环";
         if (!grouped.has(label)) grouped.set(label, []);
@@ -130,7 +132,7 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
               <span className={`source-kind kind-${source.kind}`}>
                 {kindLabels[source.kind]}
               </span>
-              {editing && (
+              {editing && !(source.sourceRef && source.kind === "classFeature") && !source.id.startsWith("auto-origin:") && (
                 <AddEntryButton
                   label={`向${source.name}添加法术`}
                   onClick={() => {
@@ -169,7 +171,7 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
                   })
                 }
               >
-                {abilityMeta.map((ability) => (
+                {abilityMeta.filter(a => !options?.abilities.length || options.abilities.includes(a.key)).map((ability) => (
                   <option value={ability.key} key={ability.key}>
                     {ability.label}
                   </option>
@@ -242,6 +244,7 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
                 onClick={() =>
                   mutate((draft) => {
                     const target = draft.spellSources[sourceIndex];
+                    if (!target.pactSlotsCurrent) target.excessPactSpent = undefined;
                     target.pactSlotsCurrent =
                       target.pactSlotsCurrent > 0
                         ? target.pactSlotsCurrent - 1
@@ -256,6 +259,12 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
               </button>
             )}
           </div>
+          {grantedKnownCount > 0 && <small>额外已知 {grantedKnownCount} 道，不占名额</small>}
+          {!!source.inactiveSpells?.length && (
+            <p>等级或来源不符，暂存至重新解锁：{source.inactiveSpells.map(s => s.name).join("、")}</p>
+          )}
+          {options && <SpellSelections source={source} options={options} editing={editing}
+            change={fn => mutate(draft => fn(draft.spellSources[sourceIndex]))} />}
           <div className="spell-list source-spells">
             {groups.length ? (
               groups.map((group) => (
@@ -270,8 +279,8 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
                         (entry) => entry.id === spell.id,
                       );
                       const fixedState = !spell.level
-                        ? spell.alwaysPrepared ? "赠送戏法" : "已知戏法"
-                        : spell.alwaysPrepared ? "始终准备" : knownOnly ? "已知" : "";
+                        ? spell.countsAs === "known" ? "计入已知" : spell.alwaysPrepared && !spell.countsAs ? "赠送戏法" : "已知戏法"
+                        : spell.arcanum ? "玄奥秘法" : spell.countsAs ? "计入已知" : spell.grantedKnown ? "额外已知" : spell.alwaysPrepared ? "始终准备" : knownOnly ? "已知" : "";
                       const prepared = spell.level > 0 && (spell.alwaysPrepared || (!knownOnly && spell.prepared));
                       return (
                         <article
@@ -354,7 +363,7 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
                                 mutate((draft) => {
                                   draft.spellSources[sourceIndex].spells[
                                     spellIndex
-                                  ].freeUsesCurrent = Number(value);
+                                  ].freeUsesCurrent = Math.max(0, Math.min(spell.freeUsesMax, Number(value)));
                                 })
                               }
                             />
@@ -363,7 +372,7 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
                               type="number"
                               min={0}
                               value={spell.freeUsesMax}
-                              editing={editing}
+                              editing={editing && !spell.arcanum && spell.grantedUses === undefined}
                               label="免费次数上限"
                               onChange={(value) =>
                                 mutate((draft) => {
@@ -373,7 +382,7 @@ export function SpellsPage({ sheet }: { sheet: SheetViewModel }) {
                                 })
                               }
                             />
-                            {editing ? (
+                            {editing && !spell.arcanum && spell.grantedUses === undefined ? (
                               <select
                                 aria-label="免费次数恢复时点"
                                 value={spell.freeUsesRecovery}

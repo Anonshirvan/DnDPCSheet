@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.5. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
 import { PageTitle, Panel, EmptyState, AddEntryButton, EntryCard } from "../primitives";
 import { featCategoryMeta } from "../meta";
 import { abilityMeta } from "../../data";
@@ -96,7 +96,7 @@ export function FeaturesPage({ sheet }: { sheet: SheetViewModel }) {
           : entry.category === category,
       )
       .sort((a, b) => compareSheetEntries(a.entry, b.entry));
-    const autoEntries = category === "起源专长" ? backgroundFeatEntries : [];
+    const autoEntries = backgroundFeatEntries.filter(entry => entry.category === category);
     return (
       <Panel
         key={category}
@@ -133,7 +133,7 @@ export function FeaturesPage({ sheet }: { sheet: SheetViewModel }) {
                 editing={editing}
                 badge={
                   entry.prerequisiteLevel
-                    ? `${entry.prerequisiteLevel}级`
+                    ? `${entry.prerequisiteLevel}级${entry.prerequisiteLevel > totalLevel ? " · 未解锁" : ""}`
                     : entry.resourceId
                       ? "资源"
                       : "自定义"
@@ -197,7 +197,7 @@ export function FeaturesPage({ sheet }: { sheet: SheetViewModel }) {
       </Panel>
     );
   };
-  const renderSpecialAbilityGrant = (grant: SpecialAbilityGrantDefinition) => {
+  const renderSpecialAbilityGrant = (grant: SpecialAbilityGrantDefinition, availableLevel: number) => {
     const entries = character.specialAbilities
       .map((entry, index) => ({ entry, index }))
       .filter(({ entry }) => entry.grantId === grant.id)
@@ -228,7 +228,7 @@ export function FeaturesPage({ sheet }: { sheet: SheetViewModel }) {
                 editing={editing}
                 badge={
                   entry.prerequisiteLevel
-                    ? `${entry.prerequisiteLevel}级`
+                    ? `${entry.prerequisiteLevel}级${entry.prerequisiteLevel > availableLevel ? " · 未解锁" : ""}`
                     : "能力"
                 }
                 onUpdate={(next) =>
@@ -330,8 +330,8 @@ export function FeaturesPage({ sheet }: { sheet: SheetViewModel }) {
         {renderFeatureCards([], "other", "尚未记录其它特性。")}
       </Panel>
       {featCategoryMeta.map(renderFeatCategory)}
-      {activeSpecialAbilityGrants.map(({ grant }) =>
-        renderSpecialAbilityGrant(grant),
+      {activeSpecialAbilityGrants.map(({ grant, availableLevel }) =>
+        renderSpecialAbilityGrant(grant, availableLevel),
       )}
     </>
   );

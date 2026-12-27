@@ -3,9 +3,9 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.5. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
 import { useState } from "react";
-import { createId, hitDieRolls, modifier, signed } from "../../data";
+import { createId, hitDieRolls, resizeHitDice, modifier, signed } from "../../data";
 import { abilityTotals, calculateMaxHp } from "../../rules";
 import type { CharacterData, HitDiePool } from "../../types";
 import { Icon } from "../icons";
@@ -13,11 +13,13 @@ import { Icon } from "../icons";
 export function HpCalculationModal({
   character,
   equipmentBonus,
+  featureBonuses,
   onClose,
   onSave,
 }: {
   character: CharacterData;
   equipmentBonus: number;
+  featureBonuses: { name: string; amount: number }[];
   onClose: () => void;
   onSave: (hp: CharacterData["combat"]["hp"], pools: HitDiePool[]) => void;
 }) {
@@ -30,12 +32,13 @@ export function HpCalculationModal({
     setPools((current) =>
       current.map((pool, index) => {
         if (index !== poolIndex) return pool;
-        const next = { ...pool, ...patch };
-        next.count = Math.max(1, Math.min(10000, Math.floor(next.count)));
-        next.remaining = Math.min(
-          next.count,
-          next.remaining + Math.max(0, next.count - pool.count),
-        );
+        const next = { ...pool, ...patch, count: pool.count };
+        if (patch.count !== undefined)
+          resizeHitDice(next, Math.max(1, Math.min(10000, Math.floor(patch.count))));
+        if (patch.remaining !== undefined) {
+          next.excessSpent = undefined;
+          next.remaining = Math.max(0, Math.min(next.count, Math.floor(patch.remaining)));
+        }
         next.rolls = hitDieRolls(next.die, next.count, poolIndex === 0, next.rolls);
         return next;
       }),
@@ -45,7 +48,7 @@ export function HpCalculationModal({
   previewCharacter.combat.hitDicePools = pools.map((pool, index) => ({
     ...pool, rolls: hitDieRolls(pool.die, pool.count, index === 0, pool.rolls),
   }));
-  const preview = Math.max(1, calculateMaxHp(previewCharacter) + equipmentBonus);
+  const preview = Math.max(1, calculateMaxHp(previewCharacter) + equipmentBonus + featureBonuses.reduce((sum, f) => sum + f.amount, 0));
   let globalIndex = 0;
   return (
     <div
@@ -63,6 +66,8 @@ export function HpCalculationModal({
             CON {signed(con)} ×{" "}
             {pools.reduce((sum, pool) => sum + pool.count, 0)} HD · 每 HD 额外{" "}
             {signed(hp.bonusPerDie)} · 其他 {signed(hp.otherBonus)}
+            {featureBonuses.map(f => " · " + f.name + " " + signed(f.amount))}
+            {equipmentBonus !== 0 && " · 装备 " + signed(equipmentBonus)}
           </small>
         </div>
         <div className="modal-tabs hp-mode-tabs">

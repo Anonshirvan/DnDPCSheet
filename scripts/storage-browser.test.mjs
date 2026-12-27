@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.9. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
 import { checkUsage } from "./usage-browser.test.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -140,7 +140,9 @@ await withChrome(async ({ command, evaluate, waitFor, socket }) => {
   async function prepareImportFixture() {
     await until('!!window.PCSheetResources');
     if (!await run('return !!document.getElementById("pcsheet-books")')) return;
-    await check('(await library()).external.length === 42 && PCSheetResources.listPacks().length === 42');
+    const count = await run('return JSON.parse(document.getElementById("pcsheet-books").textContent).packs.length');
+    assert.ok(count > 0);
+    await check(`(await library()).external.length === ${count} && PCSheetResources.listPacks().length === ${count}`);
     await run('await dbTask(s => s.put({external: []}, "pcsheet.resources.v2"))');
     await reload();
     await until('!!window.PCSheetResources');

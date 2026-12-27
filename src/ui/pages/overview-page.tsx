@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.7. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
 import { Icon } from "../icons";
 import { Field, PageTitle, Panel, EmptyState, Dots } from "../primitives";
 import { recoveryTriggerLabels } from "../meta";
@@ -46,6 +46,7 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
     followOriginSpeed,
     selectedBackground,
     backgroundGrantedSkills,
+    raceGrantedSkills,
     raceDisplay,
     classDisplay,
     subclassDisplay,
@@ -245,7 +246,7 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                     </button>
                     <button
                       className={`save-chip ${save.proficiency ? "proficient" : ""} ${save.bonus || save.formula ? "adjusted" : ""}`}
-                      title={fromClass ? "首个职业授予豁免熟练" : undefined}
+                      title={fromClass ? "职业或特性授予豁免熟练" : undefined}
                       type="button"
                       disabled={!editing}
                       onClick={() =>
@@ -281,7 +282,7 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
               <div>
                 <Field
                   type="number"
-                  value={character.combat.hp.current}
+                  value={Math.min(maxHp, character.combat.hp.current)}
                   min={0}
                   max={maxHp}
                   editing
@@ -540,7 +541,10 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                       onClick={() =>
                         mutate((draft) => {
                           const target = draft.counters.find((item) => item.id === counter.id);
-                          if (target) target.current = Math.min(maximum, current + 1);
+                          if (target) {
+                            target.excessSpent = undefined;
+                            target.current = Math.min(maximum, current + 1);
+                          }
                         })
                       }
                     >
@@ -622,10 +626,10 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                     activeCounters,
                   );
                   for (const source of draft.spellSources)
-                    if (source.kind === "pact")
-                      source.pactSlotsCurrent = pactSlotProgression(
-                        source.casterLevel,
-                      ).max;
+                    if (source.kind === "pact") {
+                      source.excessPactSpent = undefined;
+                      source.pactSlotsCurrent = pactSlotProgression(source.casterLevel).max;
+                    }
                   draft.spellSources = recoverSpellFreeUses(
                     draft.spellSources,
                     ["shortRest"],
@@ -642,6 +646,7 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
               onClick={() => {
                 mutate((draft) => {
                   draft.combat.hp.current = maxHp;
+                  if (sheet.selectedRace?.data?.inspirationOnLongRest === true) draft.combat.inspiration = true;
                   draft.combat.hp.temporary = 0;
                   draft.combat.deathSaves = { successes: 0, failures: 0 };
                   let restore = hitDiceRecoveredOnLongRest(
@@ -652,6 +657,7 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                     const missing = pool.count - pool.remaining;
                     const recovered = Math.min(missing, restore);
                     pool.remaining += recovered;
+                    if (recovered) pool.excessSpent = undefined;
                     restore -= recovered;
                   }
                   Object.entries(sharedSlotMax).forEach(([level, maximum]) => {
@@ -668,10 +674,10 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                     activeCounters,
                   );
                   for (const source of draft.spellSources) {
-                    if (source.kind === "pact")
-                      source.pactSlotsCurrent = pactSlotProgression(
-                        source.casterLevel,
-                      ).max;
+                    if (source.kind === "pact") {
+                      source.excessPactSpent = undefined;
+                      source.pactSlotsCurrent = pactSlotProgression(source.casterLevel).max;
+                    }
                   }
                   draft.spellSources = recoverSpellFreeUses(
                     draft.spellSources,
@@ -728,8 +734,10 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
             {skillMeta.map((skill) => {
               const adjustment = character.skills[skill.key];
               const effective = effectiveSkillAdjustment(skill.key);
+              const grantedByFeature = effective.proficiency > adjustment.proficiency;
+              const grantedByRace = adjustment.proficiency < 1 && raceGrantedSkills.has(skill.key);
               const grantedByBackground =
-                adjustment.proficiency === 0 &&
+                adjustment.proficiency < 1 &&
                 backgroundGrantedSkills.has(skill.key);
               return (
                 <div
@@ -741,8 +749,9 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                     disabled={!editing}
                     type="button"
                     aria-label={skill.label + "熟练程度，当前" + ({0:"未熟练", 0.5:"半熟练", 1:"熟练", 2:"专精"})[effective.proficiency]}
-                    title={grantedByBackground ? "背景「" + selectedBackground?.name + "」授予熟练，可提升至专精" : "切换熟练或专精"}
+                    title={grantedByBackground ? "背景「" + selectedBackground?.name + "」授予熟练，可提升至专精" : grantedByRace ? "种族授予熟练，可提升至专精" : "切换熟练或专精"}
                     onClick={() => mutate(draft => {
+                      delete draft.skills[skill.key].proficiencyOverride;
                       draft.skills[skill.key].proficiency =
                         effective.proficiency === 2 ? 0 : effective.proficiency === 1 ? 2 : 1;
                     })}
@@ -750,7 +759,7 @@ export function OverviewPage({ sheet }: { sheet: SheetViewModel }) {
                     <i />
                     <span>
                       {skill.label}
-                      {grantedByBackground && <b className="skill-grant">背景</b>}
+                      {grantedByFeature && <b className="skill-grant">{grantedByBackground ? "背景" : grantedByRace ? "种族" : "特性"}</b>}
                       <small>{abilityMeta.find(item => item.key === skill.ability)?.abbr}</small>
                     </span>
                   </button>

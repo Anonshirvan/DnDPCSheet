@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.9. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
 import { useEffect, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { abilityMeta, signed, skillMeta } from "../data";
@@ -35,7 +35,7 @@ function characterReport(sheet: SheetViewModel, includeNotes: boolean, descripti
     join(sheet.raceDisplay, classes, id.background !== "背景" && id.background, id.alignment !== "阵营" && id.alignment),
   ];
   add("战斗", [
-    ["生命", combat.hp.current + "/" + sheet.maxHp + (combat.hp.temporary ? " 临时 +" + combat.hp.temporary : "")],
+    ["生命", Math.min(sheet.maxHp, combat.hp.current) + "/" + sheet.maxHp + (combat.hp.temporary ? " 临时 +" + combat.hp.temporary : "")],
     ["护甲 AC", String(sheet.armorClass)], ["速度", sheet.equipmentStats.speed + " 尺"],
     ["先攻", signed(sheet.initiative)], ["熟练", signed(sheet.proficiency)],
     ["被动察觉", String(sheet.passivePerception)],
@@ -89,8 +89,8 @@ function characterReport(sheet: SheetViewModel, includeNotes: boolean, descripti
     const mod = sheet.abilityMod(source.ability);
     const stats = spellSelectionStats(source, context, mod);
     const total = (n: number, max?: number) => n + (max === undefined ? "" : "/" + max);
-    const dc = 8 + sheet.proficiency + mod + sheet.safeBonus(source.dcAdjustment, sheet.formulaVariables);
-    const attack = sheet.proficiency + mod + sheet.safeBonus(source.attackAdjustment, sheet.formulaVariables);
+    const dc = 8 + sheet.proficiency + mod + sheet.equipmentStats.spellSaveDCs + sheet.safeBonus(source.dcAdjustment, sheet.formulaVariables);
+    const attack = sheet.proficiency + mod + sheet.equipmentStats.spellAttacks + sheet.safeBonus(source.attackAdjustment, sheet.formulaVariables);
     const rows: Row[] = [
       ["施法", join("豁免 DC " + dc, "攻击 " + signed(attack),
         "戏法 " + total(stats.cantripCount, stats.cantripLimit),
@@ -100,10 +100,11 @@ function characterReport(sheet: SheetViewModel, includeNotes: boolean, descripti
       const pact = pactSlotProgression(source.casterLevel);
       rows.push(["契约位", pact.level + "环 " + total(source.pactSlotsCurrent, pact.max)]);
     }
+    if (source.inactiveSpells?.length) rows.push(["等级或来源不符，暂存", source.inactiveSpells.map(s => s.name).join("、")]);
     const groups = new Map<string, string[]>();
     for (const spell of [...source.spells].sort((a, b) => a.level - b.level)) {
-      const label = !spell.level ? spell.alwaysPrepared ? "赠送戏法" : "戏法" :
-        spell.level + "环 " + (spell.alwaysPrepared ? "始终准备" : stats.knownOnly ? "已知" : spell.prepared ? "已准备" : "未准备");
+      const label = !spell.level ? spell.countsAs === "known" ? "计入已知的戏法" : spell.alwaysPrepared && !spell.countsAs ? "赠送戏法" : "戏法" :
+        spell.level + "环 " + (spell.arcanum ? "玄奥秘法" : spell.countsAs ? "计入已知" : spell.grantedKnown ? "额外已知" : spell.alwaysPrepared ? "始终准备" : stats.knownOnly ? "已知" : spell.prepared ? "已准备" : "未准备");
       const name = spell.name + (spell.ritual ? "（仪式）" : "") +
         (spell.freeUsesMax ? " 免费 " + total(spell.freeUsesCurrent, spell.freeUsesMax) : "");
       if (!groups.has(label)) groups.set(label, []);
@@ -117,7 +118,7 @@ function characterReport(sheet: SheetViewModel, includeNotes: boolean, descripti
     ["钱袋", Object.entries(c.currency).map(([unit, n]) => n + " " + unit.toUpperCase()).join("　")],
     ["结余", sheet.ledgerTotals.balance + " GP"], ["负重", sheet.weightSummary.carriedWeight + "/" + sheet.weightSummary.capacity + " 磅"],
   ]);
-  add("物品", c.inventory.map(i => [i.name, join("×" + i.quantity, i.equipped && "装备", i.attuned && "同调",
+  add("物品", c.inventory.map(i => [i.name, join("×" + i.quantity, i.equipped && "装备", i.attuned && (sheet.equipmentStats.blockedAttunements.has(i.id) ? "同调暂停" : "同调"),
     descriptions && i.description)]), descriptions ? 1 : 3);
   for (const ally of c.companions) {
     add("伙伴 · " + ally.name, [

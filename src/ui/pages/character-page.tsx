@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.7. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
 import { useState, type ReactNode } from "react";
 import { Icon } from "../icons";
 import { Field, TextArea, PageTitle, Panel } from "../primitives";
@@ -387,6 +387,7 @@ export function CharacterPage({ sheet }: { sheet: SheetViewModel }) {
                     (entry) => resourceOptionKey(entry) === event.target.value,
                   );
                   mutate((draft) => {
+                    delete draft.origin.backgroundFeat;
                     draft.origin.backgroundResourceId = selected?.id || "";
                     draft.origin.backgroundPackId = selected?.packId;
                     if (selected) draft.identity.background = selected.name;
@@ -441,12 +442,22 @@ export function CharacterPage({ sheet }: { sheet: SheetViewModel }) {
                     <dd>{backgroundGrants.abilityText}</dd>
                   </div>
                 )}
-                {backgroundGrants.featName && (
+                {!!backgroundGrants.featChoices?.length && (
                   <div>
-                    <dt>起源专长</dt>
+                    <dt>背景专长</dt>
+                    <dd><select aria-label="背景专长" disabled={!editing} value={backgroundGrants.featName}
+                      onChange={event => mutate(draft => { draft.origin.backgroundFeat = event.target.value || undefined; })}>
+                      <option value="">请选择</option>
+                      {backgroundGrants.featChoices.map(option => <option key={option}>{option}</option>)}
+                    </select></dd>
+                  </div>
+                )}
+                {backgroundGrants.featName && !backgroundGrants.featChoices?.length && (
+                  <div>
+                    <dt>背景专长</dt>
                     <dd>
                       {backgroundGrants.featName}
-                      <i>已列入特性页起源专长</i>
+                      <i>已列入特性页</i>
                     </dd>
                   </div>
                 )}
@@ -510,6 +521,8 @@ export function CharacterPage({ sheet }: { sheet: SheetViewModel }) {
                       <NameOptions label="职业" missing={!!selection.classResourceId && !data} editing={editing} />
                       {classOptions.map((entry) => (
                         <option
+                          disabled={classSummary.some(row => row.selection.id !== selection.id &&
+                            row.data?.classKey === entry.data?.classKey)}
                           value={selectionValue(entry, classOptions)}
                           data-id={entry.id} data-pack={entry.packId}
                           key={resourceOptionKey(entry)}
@@ -565,6 +578,17 @@ export function CharacterPage({ sheet }: { sheet: SheetViewModel }) {
                       <Icon name="trash" size={15} />
                     </button>
                   )}
+                  {subclass?.expandedSpells.some(s => s.terrain) && (
+                    <label className="class-branch">
+                      {subclass.terrainLabel || "地形"}
+                      <select disabled={!editing} value={selection.terrain || ""}
+                        onChange={event => updateClassSelection(selection.id, { terrain: event.target.value })}>
+                        <option value="">请选择</option>
+                        {[...new Set(subclass.expandedSpells.map(s => s.terrain).filter(Boolean))]
+                          .map(option => <option key={option}>{option}</option>)}
+                      </select>
+                    </label>
+                  )}
                   {!!selection.storedCasting?.length && (
                     <small className="missing-source">
                       已保留 {selection.storedCasting.map(({ source }) =>
@@ -584,6 +608,7 @@ export function CharacterPage({ sheet }: { sheet: SheetViewModel }) {
             <button
               className="text-button add-class-button"
               type="button"
+              disabled={totalLevel >= 20}
               onClick={addClassSelection}
             >
               <Icon name="plus" size={14} />
@@ -765,7 +790,7 @@ export function CharacterPage({ sheet }: { sheet: SheetViewModel }) {
             <div>
               <span>已调谐</span>
               <strong>
-                {character.inventory.filter((item) => item.attuned && item.quantity > 0).length} / {equipmentStats.attunementLimit}
+                {equipmentStats.attunementCount} / {equipmentStats.attunementLimit}
               </strong>
             </div>
             <div>

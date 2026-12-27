@@ -3,12 +3,13 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.7. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
+import { attunementIssue, canAttune } from "../../attunement";
 import { Icon } from "../icons";
 import { Field, TextArea, PageTitle, Panel, EmptyState, AddEntryButton } from "../primitives";
 import { itemCategoryMeta, derivedStatLabels, modifierOperationLabels } from "../meta";
 import { signed } from "../../data";
-import { armorCategoryDefaults, automaticWeaponProficiency, wearsArmor } from "../../rules";
+import { armorCategoryDefaults, automaticWeaponProficiency, equipmentMagicBonus, wearsArmor } from "../../rules";
 import type { InventoryEntry, ItemCategory } from "../../types";
 import type { SheetViewModel } from "../view-model";
 
@@ -27,6 +28,13 @@ export function InventoryPage({ sheet }: { sheet: SheetViewModel }) {
     weightSummary,
   } = sheet;
   const updateEquipment = (index: number, change: Partial<Pick<InventoryEntry, "quantity" | "equipped" | "attuned">>) => {
+    if (change.attuned) {
+      const { blockedAttunements, attunementLimit } = sheet.equipmentStats;
+      const active = character.inventory.filter(i => i.attuned && !blockedAttunements.has(i.id));
+      const issue = attunementIssue(character.inventory[index], active, attunementLimit);
+      if (issue) return sheet.notify(issue);
+    }
+    if (change.quantity !== undefined && change.quantity <= 0) change.attuned = false;
     const endsSpell = character.combat.armorCategory === "mageArmor" &&
       wearsArmor({ ...character.inventory[index], ...change });
     mutate(draft => {
@@ -40,6 +48,7 @@ export function InventoryPage({ sheet }: { sheet: SheetViewModel }) {
     if (endsSpell) sheet.notify("已穿上护甲，法师护甲结束");
   };
     const classKeys = sheet.classSummary.map(c => c.data?.classKey);
+    const { attunementCount, attunementLimit } = sheet.equipmentStats;
     const containerSummaryById = new Map(
       weightSummary.containers.map((entry) => [entry.itemId, entry]),
     );
@@ -104,6 +113,17 @@ export function InventoryPage({ sheet }: { sheet: SheetViewModel }) {
                     })
                   }
                 />
+                {sheet.equipmentStats.blockedAttunements.has(item.id) && (
+                  <small role="alert">调谐暂停 · {sheet.equipmentStats.blockedAttunements.get(item.id)}</small>
+                )}
+                {item.category === "magic" && (
+                  <small>
+                    {item.requiresAttunement && !sheet.equipmentStats.blockedAttunements.has(item.id) && (item.attuned ? "已调谐 · " : "需调谐 · ")}
+                    {item.armorEffect || item.weaponEffect || item.effects.length > 0
+                      ? "仅下列效果自动计算，其余请按说明手动应用。"
+                      : "请按说明手动应用魔法效果。"}
+                  </small>
+                )}
                 {(item.armorEffect || item.weaponEffect || item.effects.length > 0) && (
                   <div className="equipment-effects">
                     {item.armorEffect && (() => {
@@ -111,6 +131,7 @@ export function InventoryPage({ sheet }: { sheet: SheetViewModel }) {
                       return (
                         <span className={state?.active ? "active" : "inactive"} title={state?.reason}>
                           基础 AC {item.armorEffect.baseArmorClass} · {armorCategoryDefaults[item.armorEffect.armorCategory].label} · DEX 上限 {item.armorEffect.maxDex}
+                          {item.armorEffect.magicBonus ? " · 魔法 AC " + signed(sheet.equipmentStats.blockedAttunements.has(item.id) ? 0 : equipmentMagicBonus(item, item.armorEffect.magicBonus)) : ""}
                           {item.armorEffect.requiresAttunement ? " · 需调谐" : ""}
                         </span>
                       );
@@ -121,6 +142,7 @@ export function InventoryPage({ sheet }: { sheet: SheetViewModel }) {
                       return (
                         <span className={active ? "active" : "inactive"} title={reason}>
                           伤害 {item.weaponEffect.damage} {item.weaponEffect.damageType}
+                          {item.weaponEffect.magicBonus ? " · 攻击与伤害 " + signed(sheet.equipmentStats.blockedAttunements.has(item.id) ? 0 : equipmentMagicBonus(item, item.weaponEffect.magicBonus)) : ""}
                           {item.weaponEffect.versatileDamage ? ` · 双手 ${item.weaponEffect.versatileDamage}` : ""}
                           {item.weaponEffect.propertiesText ? ` · ${item.weaponEffect.propertiesText}` : ""}
                         </span>
@@ -184,7 +206,7 @@ export function InventoryPage({ sheet }: { sheet: SheetViewModel }) {
                             title={summary?.overCapacity ? "容器内容已超出容量" : undefined}
                           >
                             容器 · 内容 {(summary?.contentsWeight ?? 0).toFixed(1)} /{" "}
-                            {item.container.capacity > 0 ? `${item.container.capacity} 磅` : "无上限"}
+                            {item.container.capacity > 0 ? `${item.container.capacity} 磅` : "未设重量上限"}
                             {item.container.excludeFromCarried ? " · 独立收纳" : ""}
                           </span>
                           {editing && (
@@ -310,6 +332,7 @@ export function InventoryPage({ sheet }: { sheet: SheetViewModel }) {
                 <Field
                   type="number"
                   min={0}
+                  step={0.00001}
                   value={item.weight}
                   editing
                   label="单件重量"
@@ -333,7 +356,8 @@ export function InventoryPage({ sheet }: { sheet: SheetViewModel }) {
                 className={`check-button ${item.attuned ? "active attuned" : ""}`}
                 type="button"
                 aria-label={item.attuned ? "解除调谐" : "调谐物品"}
-                title={item.attuned ? "解除调谐" : "调谐物品"}
+                disabled={!item.attuned && !canAttune(item)}
+                title={item.attuned ? "解除调谐" : canAttune(item) ? "调谐物品" : "此物品不需要调谐"}
                 onClick={() => updateEquipment(index, { attuned: !item.attuned })}
               >
                 <Icon name="spark" size={14} />
@@ -376,7 +400,7 @@ export function InventoryPage({ sheet }: { sheet: SheetViewModel }) {
           {itemCategoryMeta.map((category) => (
             <Panel
               key={category.key}
-              title={`${category.label} · ${character.inventory.filter((item) => item.category === category.key).length}`}
+              title={`${category.label} · ${character.inventory.filter((item) => item.category === category.key).length}${category.key === "magic" ? ` · 调谐 ${attunementCount}/${attunementLimit}` : ""}`}
               icon={
                 category.key === "weapon"
                   ? "sword"

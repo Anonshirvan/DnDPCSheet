@@ -3,7 +3,7 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.7. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
 import assert from "node:assert/strict";
 import { createDefaultCharacter, normalizeCharacter, originSpeed } from "../src/data";
 import {
@@ -23,7 +23,7 @@ import {
   spellPointCost,
   spellPointMaximum,
 } from "../src/rules";
-import { reconcileSharedSlotCurrents, reconcileSpellPointCurrent, spellEntryFromResource, reconcileGrantedSpells, switchCastingSource } from "../src/sheet";
+import { arcanumLevels, pickArcanum, reconcilePactSlots, reconcileSharedSlotCurrents, reconcileSpellPointCurrent, spellEntryFromResource, reconcileGrantedSpells, switchCastingSource } from "../src/sheet";
 import { preferResourcesByRuleset, resourceBackgroundGrants } from "../src/resources";
 import type { CasterLevelMode, CounterRuleContext, InventoryEntry, ResourceCounter, ResourceEntry, ScalingValue, SpellSource, SpellSourceKind, WeaponEffectDefinition } from "../src/types";
 
@@ -197,6 +197,53 @@ assert.equal(hitDiceRecoveredOnLongRest("5e2024", 5), 5);
   assert.equal(afterAttunement.speed, 40);
   assert.equal(afterAttunement.attunementLimit, 4);
   assert.equal(afterAttunement.initiative, -2, "装备修饰应允许负数");
+
+  const protection = {
+    ...itemBase, id: "ring", name: "防护戒指", requiresAttunement: true,
+    effects: (["armorClass", "savingThrows"] as const).map(target => ({
+      id: target, target, operation: "add" as const, value: fixed(1),
+      requiresAttunement: true, priority: 0, stackingKey: "ring-" + target,
+    })),
+  };
+  character.inventory.push(protection);
+  assert.equal(equipmentDerivedStats(character, context).savingThrows, 0);
+  protection.attuned = true;
+  character.inventory.push({ ...protection, id: "second-ring" });
+  const protectedStats = equipmentDerivedStats(normalizeCharacter(character), context);
+  assert.equal(protectedStats.savingThrows, 1, "同类装备的全豁免加值不叠加");
+  assert.equal(protectedStats.armorClass, afterAttunement.armorClass + 1);
+
+  assert.ok(protectedStats.blockedAttunements.has("second-ring"));
+  const relics = ["法杖", "斗篷", "法袍", "幸运石"].map(name => ({
+    ...protection, name, id: name,
+    effects: protection.effects.map(effect => ({ ...effect, stackingKey: undefined })),
+  }));
+  const overloaded = { ...character, inventory: relics };
+  const limited = equipmentDerivedStats(overloaded, context);
+  assert.equal(limited.attunementCount, 3);
+  assert.equal(limited.savingThrows, 3);
+  assert.ok(limited.blockedAttunements.has("幸运石"));
+  const master = { ...context, classLevels: { artificer: 20 } };
+  assert.equal(equipmentDerivedStats({ ...overloaded, ruleset: "5e2014" }, master).savingThrows, 8);
+  assert.equal(equipmentDerivedStats({ ...overloaded, ruleset: "5e2024" }, master).savingThrows, 4);
+
+  const bracers = {
+    ...protection, id: "bracers", name: "防御护腕",
+    effects: [{ ...protection.effects[0], condition: "noArmorOrShield" as const, value: fixed(2) }],
+  };
+  const robe = {
+    ...protection, id: "robe", name: "大法师法袍",
+    effects: [{ ...protection.effects[0], stackingKey: undefined, condition: "noArmor" as const,
+      operation: "minimum" as const, value: { ...fixed(0), kind: "formula" as const, formula: "15 + dex" }, priority: -10 }],
+  };
+  const shield = { ...character.inventory[1], resourceId: "shield", resourcePackId: "phb", attuned: true };
+  const unarmored = normalizeCharacter({ ...character, inventory: [bracers, robe, shield] });
+  assert.equal(equipmentDerivedStats(unarmored, context).attunementCount, 2, "普通盾牌不能占用调谐位");
+  assert.equal(equipmentDerivedStats(unarmored, context).armorClass, 20, "盾牌使防御护腕失效，保留法袍");
+  unarmored.inventory.pop();
+  assert.equal(equipmentDerivedStats(unarmored, context).armorClass, 20, "无甲时法袍与护腕可共用");
+  unarmored.inventory.push(character.inventory[0]);
+  assert.equal(equipmentDerivedStats(unarmored, context).armorClass, 17, "穿甲后法袍与护腕的护甲效果均失效");
 
   character.inventory[0].quantity = 0;
   assert.equal(equipmentDerivedStats(character, context).armorBase, character.combat.armorClass, "数量为 0 的护甲不生效");
@@ -439,6 +486,9 @@ assert.equal(hitDiceRecoveredOnLongRest("5e2024", 5), 5);
     external.inventory[0].resourceId="external-weapon";
     assert.equal(derivedWeaponAttacks(external,ctx,["wizard"])[0].bonus,3);
     assert.equal(derivedWeaponAttacks(external,ctx,["fighter"])[0].bonus,5);
+    const artificer = derivedWeaponAttacks(external, ctx, ["artificer"]);
+    assert.equal(artificer[0].bonus, 3, "奇械师默认不熟练巨剑");
+    assert.equal(artificer[1].bonus, 5, "奇械师熟练简易武器");
     assert.equal(attack()[1].bonus,5);
     assert.equal(attack()[1].damage,"1d4+3");
     pc.inventory[1].finesseAbility="dex";
@@ -452,6 +502,17 @@ assert.equal(hitDiceRecoveredOnLongRest("5e2024", 5), 5);
     pc.inventory[0].weaponProficient=false;
     assert.equal(attack()[0].bonus,3);
   }
+  const staff = {
+    ...itemBase, id: "staff", name: "威力法杖", requiresAttunement: true,
+    weaponEffect: weapon({ weaponKey: "quarterstaff", versatileDamage: "1d8", magicBonus: 2 }),
+  };
+  character.inventory.push(staff);
+  const staffAttack = () => derivedWeaponAttacks(normalizeCharacter(character), context, ["wizard"]).at(-1)!;
+  assert.equal(staffAttack().bonus, 5, "未调谐时保留普通长棍的攻击");
+  staff.attuned = true;
+  assert.equal(staffAttack().bonus, 7);
+  assert.equal(staffAttack().versatileDamage, "1d8+5");
+
   const weakContext: CounterRuleContext = {
     ...context,
     abilityModifiers: { ...context.abilityModifiers, str: -1, dex: -2 },
@@ -676,6 +737,32 @@ assert.equal(hitDiceRecoveredOnLongRest("5e2024", 5), 5);
   assert.equal(spellPointMaximum([half]),14);
 }
 
+{
+  const source = spellSource("pact", 13);
+  assert.deepEqual(arcanumLevels(source), [6, 7]);
+  const entry: ResourceEntry = { id: "arc", type: "spell", name: "秘法", data: { level: 7 } };
+  const arc = spellEntryFromResource(entry, { arcanum: true, alwaysPrepared: true, freeUsesMax: 1 });
+  const manual = spellEntryFromResource({ ...entry, id: "ordinary", data: { level: 3 } }, { prepared: true });
+  source.spells.push(arc, manual);
+  source.casterLevel = 3;
+  reconcileGrantedSpells(source, "class", []);
+  assert.equal(source.spells.length, 0);
+  source.casterLevel = 13;
+  reconcileGrantedSpells(source, "class", []);
+  assert.deepEqual(source.spells, [arc, manual]);
+  assert.equal(source.spells[0].freeUsesCurrent, 0);
+  reconcileGrantedSpells(source, "class", [], false, []);
+  assert.deepEqual(source.spells, [manual], "宗主变更后移除不再可选的秘法");
+  reconcileGrantedSpells(source, "class", [], false, [entry]);
+  pickArcanum(source, 7);
+  pickArcanum(source, 7, entry);
+  assert.equal(source.spells.find(s => s.arcanum)?.freeUsesCurrent, 0);
+  pickArcanum(source, 7);
+  const [rested] = recoverSpellFreeUses([source], ["longRest"]);
+  pickArcanum(rested, 7, entry);
+  assert.equal(rested.spells.find(s => s.arcanum)?.freeUsesCurrent, 1);
+}
+
 for (const prepared of [false,true]) {
   const pc=createDefaultCharacter();
   const sel=pc.classes[0];
@@ -686,8 +773,10 @@ for (const prepared of [false,true]) {
   const manual=spellEntryFromResource(bless,{prepared,description:"手写备注",freeUsesCurrent:1,freeUsesMax:2});
   const source={...spellSource("full",3),id:"auto-class-"+sel.id,sourceRef:sel.id,spells:[manual]};
   pc.spellSources=[source];
-  reconcileGrantedSpells(source,grant,[bless,other]);
-  reconcileGrantedSpells(source,grant,[bless,other]);
+  const grants = [{ ...bless, grantedUses: 1 }, other];
+  reconcileGrantedSpells(source,grant,grants);
+  assert.equal(reconcileGrantedSpells(source,grant,grants), false);
+  assert.equal(manual.freeUsesMax, 2);
   assert.equal(source.spells.length,2);
   source.spells[1].freeUsesMax=4;
   source.spells[1].freeUsesCurrent=1;
@@ -733,14 +822,21 @@ for (const prepared of [false,true]) {
   const previous=sharedSlotMaximums([cleric]);
   pc.spellcasting.sharedSlots["1"].current=3;
   pc.spellcasting.spellPointsCurrent=12;
-  reconcileSharedSlotCurrents(pc,previous,true);
-  reconcileSpellPointCurrent(pc,14,true);
+  reconcileSharedSlotCurrents(pc,previous);
+  reconcileSpellPointCurrent(pc,14);
   const loaded=normalizeCharacter(pc);
   assert.equal(loaded.spellcasting.sharedSlots["1"].current,0);
   loaded.spellSources=[cleric];
-  reconcileSharedSlotCurrents(loaded,sharedSlotMaximums([]),true);
-  reconcileSpellPointCurrent(loaded,0,true);
+  reconcileSharedSlotCurrents(loaded,sharedSlotMaximums([]));
+  reconcileSpellPointCurrent(loaded,0);
   assert.equal(loaded.spellcasting.sharedSlots["1"].current,3);
   assert.equal(loaded.spellcasting.spellPointsCurrent,12);
+  assert.equal(loaded.spellcasting.sharedSlots["2"].current, 0);
+  const pact = spellSource("pact", 10);
+  pact.pactSlotsCurrent = 0;
+  reconcilePactSlots(pact, 3);
+  pact.casterLevel = 11;
+  reconcilePactSlots(pact, 2);
+  assert.equal(pact.pactSlotsCurrent, 0);
 }
 console.log("P0/P1/P2 规则测试通过");

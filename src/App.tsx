@@ -3,7 +3,11 @@ SPDX-License-Identifier: GPL-3.0-only
 You may redistribute and modify this file under the GNU General Public
 License, version 3 only, as published by the Free Software Foundation.
 There is NO WARRANTY. See LICENSE for details.
-Modified 2026-12-26 for PCSheet 0.9.0-beta.9. */
+Modified 2026-12-26 for PCSheet 0.9.0-beta.11. */
+import { classSourceOptions, spellSourcesFor, syncClassSpells } from "./spell-sources";
+import { allowsSchool } from "./spell-choices";
+import { featureCounters } from "./feature-counters";
+import { characterOptions, characterGrants } from "./character-grants";
 import { LIBRARY_SCHEMA } from "./schema";
 import { conflictEvent } from "./database";
 import { version as appVersion } from "../package.json";
@@ -15,6 +19,7 @@ import {
   createDefaultCharacter,
   createId,
   hitDieRolls,
+  resizeHitDice,
   levelProficiency,
   modifier,
   originSpeed,
@@ -32,7 +37,6 @@ import {
   replaceCharacter,
 } from "./history";
 import {
-  classSpellGrants,
   findResource,
   isLegacyChoice,
   mergePacks,
@@ -40,7 +44,6 @@ import {
   resourceOptionKey,
   resourceFeatCategory,
   resourceArmorEffect,
-  resourceBackgroundGrants,
   resourceContainer,
   resourceEquipmentEffects,
   resourceItemCategory,
@@ -49,10 +52,10 @@ import {
   resourceSortLevel,
   resourceSpecialAbilityGrantId,
   resourceSpellClasses,
+  originSpellOptions,
   resourceWeaponEffect,
   resolveExpandedSpellResources,
   resourcesByType,
-  resourcesByTypeForRuleset,
   preferResourcesByRuleset,
 } from "./resources";
 import { createWriteQueue, saveCharacter, saveLibrary } from "./storage";
@@ -65,15 +68,12 @@ import {
   calculateMaxHp,
   classResourceData,
   combinedCasterLevel,
-  countersGrantedByFeatures,
   derivedWeaponAttacks,
-  effectiveSubclassesForClass,
   equipmentDerivedStats,
   inventoryWeightSummary,
   ledgerSummary,
   maximumSpellLevel,
   pactSlotProgression,
-  raceResourceData,
   remainingHitDice,
   sharedSlotMaximums,
   spellcastingFeatureForClass,
@@ -84,11 +84,12 @@ import {
 } from "./rules";
 import {
   compareSheetEntries,
+  reconcilePactSlots,
   reconcileSharedSlotCurrents,
   reconcileSpellPointCurrent,
   sheetEntryFromResource,
   spellEntryFromResource,
-  reconcileGrantedSpells,
+  newClassSource,
   matchesSpell,
   switchCastingSource,
 } from "./sheet";
@@ -129,7 +130,6 @@ import type {
   SheetEntry,
   SpecialAbilityGrantDefinition,
   SkillKey,
-  SpellSource,
 } from "./types";
 
 class ImportCancelled extends Error {}
@@ -481,7 +481,7 @@ function App({ initial }: { initial: SheetState }) {
     if (!file) return;
     setHistoryBusy(true);
     try {
-      const next = await readArchive(file);
+      const next = await readArchive(file, resourcesByType(packs, "class"));
       if (sameCharacterContent(character, next)) {
         notify("档案与当前角色一致，未替换或新增版本");
         return;
@@ -562,6 +562,8 @@ function App({ initial }: { initial: SheetState }) {
         weight: Number(entry.data?.weight || 0),
         equipped: false,
         attuned: false,
+        optionalAttunement: entry.data?.optionalAttunement === true || undefined,
+        requiresAttunement: entry.data?.requiresAttunement === true || undefined,
         effects: resourceEquipmentEffects(entry),
         armorEffect: resourceArmorEffect(entry),
         weaponEffect: resourceWeaponEffect(entry),
@@ -580,13 +582,16 @@ function App({ initial }: { initial: SheetState }) {
   const abilityMod = (key: AbilityKey) => modifier(scores[key]);
   const totalLevel =
     character.classes.reduce((sum, selection) => sum + selection.level, 0) || 1;
-  const classOptions = useMemo(
-    () => resourcesByTypeForRuleset(packs, "class", character.ruleset),
-    [packs, character.ruleset],
-  );
+  const options = useMemo(() => characterOptions(packs, character.ruleset), [packs, character.ruleset]);
+  const { raceOptions, classOptions, backgroundOptions } = options;
+  const spellOptions = useMemo(() => resourcesByType(packs, "spell"), [packs]);
+  const benefits = useMemo(() => characterGrants(character, options), [character, options]);
+  const { classSummary, selectedRace, selectedRaceData, selectedSubrace, selectedBackground, backgroundGrants,
+    backgroundFeat, raceFeatures, originWeapons, saves } = benefits;
   const equipmentContextFor = (
     sheet: CharacterData,
     abilities = abilityTotals(sheet).scores,
+    granted = sheet === character ? benefits : characterGrants(sheet, options),
     level = sheet.classes.reduce((sum, item) => sum + item.level, 0) || 1,
   ): CounterRuleContext => ({
     abilityModifiers: Object.fromEntries(
@@ -595,6 +600,8 @@ function App({ initial }: { initial: SheetState }) {
     proficiencyBonus: Number.isFinite(sheet.combat.proficiencyBonus)
       ? sheet.combat.proficiencyBonus : levelProficiency(level),
     characterLevel: level,
+    racialArmorBonus: granted.selectedRaceData?.armorBonus,
+    featureHp: granted.featureHp,
     classLevels: sheet.classes.reduce<Record<string, number>>((levels, selection) => {
       const resource = findResource(classOptions, selection.classResourceId, selection.classPackId);
       const classKey = classResourceData(resource)?.classKey;
@@ -602,7 +609,7 @@ function App({ initial }: { initial: SheetState }) {
       return levels;
     }, {}),
   });
-  const equipmentRuleContext = equipmentContextFor(character, scores, totalLevel);
+  const equipmentRuleContext = equipmentContextFor(character, scores, benefits, totalLevel);
   const equipmentStats = equipmentDerivedStats(character, equipmentRuleContext);
   const equipmentEffectStateByKey = new Map(
     equipmentStats.effectStates.map((state) => [state.key, state]),
@@ -656,29 +663,23 @@ function App({ initial }: { initial: SheetState }) {
     }
   };
   const checkValue = (ability: AbilityKey) =>
-    safeRoll(abilityMod(ability), character.checks[ability]);
-  const backgroundOptions = useMemo(
-    () => resourcesByTypeForRuleset(packs, "background", character.ruleset),
-    [packs, character.ruleset],
-  );
-  const selectedBackground = backgroundOptions.find(
-    (entry) => entry.id === character.origin.backgroundResourceId &&
-      (!character.origin.backgroundPackId || entry.packId === character.origin.backgroundPackId),
-  );
-  const backgroundGrants = resourceBackgroundGrants(selectedBackground);
+    safeRoll(abilityMod(ability) + equipmentStats.abilityChecks, character.checks[ability]);
   const backgroundGrantedSkills = new Set<SkillKey>(
     backgroundGrants?.skills || [],
   );
+  const raceGrantedSkills = new Set([...(selectedRaceData?.skills ?? []), ...(selectedSubrace?.skills ?? [])]);
   const effectiveSkillAdjustment = (key: SkillKey): RollAdjustment => {
     const stored = character.skills[key];
-    if (stored.proficiency === 0 && backgroundGrantedSkills.has(key))
+    if (stored.proficiencyOverride) return stored;
+    if (benefits.expertise.has(key)) return { ...stored, proficiency: 2 };
+    if (stored.proficiency < 1 && (backgroundGrantedSkills.has(key) || raceGrantedSkills.has(key) || benefits.skills.has(key)))
       return { ...stored, proficiency: 1 };
     return stored;
   };
   const skillValue = (key: SkillKey) => {
     const ability =
       skillMeta.find((item) => item.key === key)?.ability || "str";
-    return safeRoll(abilityMod(ability), effectiveSkillAdjustment(key));
+    return safeRoll(abilityMod(ability) + equipmentStats.abilityChecks, effectiveSkillAdjustment(key));
   };
   const armorClass = armorClassResult(equipmentStats, character.combat.armorClassAdjustment, formulaVariables).total;
   const initiative = safeRoll(
@@ -687,20 +688,6 @@ function App({ initial }: { initial: SheetState }) {
   );
   const passivePerception = 10 + skillValue("perception");
   const maxHp = equipmentStats.maxHp;
-  const subclassOptions = useMemo(() => resourcesByType(packs, "subclass"), [packs]);
-  const raceOptions = useMemo(
-    () => resourcesByTypeForRuleset(packs, "race", character.ruleset),
-    [packs, character.ruleset],
-  );
-  const spellOptions = useMemo(() => resourcesByType(packs, "spell"), [packs]);
-  const selectedRace = raceOptions.find(
-    (entry) => entry.id === character.origin.raceResourceId &&
-      (!character.origin.racePackId || entry.packId === character.origin.racePackId),
-  );
-  const selectedRaceData = raceResourceData(selectedRace);
-  const selectedSubrace = selectedRaceData?.subraces.find(
-    (entry) => entry.id === character.origin.subraceId,
-  );
   // Keep the cached base speed while a selected source is unavailable.
   const automaticSpeed = (character.origin.raceResourceId && !selectedRace) ||
     (character.origin.subraceId && !selectedSubrace)
@@ -719,76 +706,21 @@ function App({ initial }: { initial: SheetState }) {
     draft.combat.speedOverride = false;
     if (automaticSpeed !== undefined) draft.combat.speed = automaticSpeed;
   });
-  const classSummary = useMemo(
-    () =>
-      character.classes.map((selection) => {
-        const resource = findResource(classOptions, selection.classResourceId, selection.classPackId);
-        const data = classResourceData(resource);
-        const subclassLevel = subclassLevelForClass(data);
-        const availableSubclasses = effectiveSubclassesForClass(
-          resource,
-          subclassOptions,
-        );
-        const subclass =
-          selection.level >= subclassLevel
-            ? findResource(availableSubclasses, selection.subclassId, selection.subclassPackId)
-            : undefined;
-        const spellcasting = spellcastingFeatureForClass(
-          data,
-          subclass,
-          selection.level,
-        );
-        return {
-          selection,
-          className: resource?.name || (!selection.classResourceId && selection.customClassName) || "职业",
-          subclassName: subclass?.name || (!selection.subclassId && selection.level >= subclassLevel
-            ? selection.customSubclassName : undefined),
-          resource,
-          data,
-          subclass,
-          availableSubclasses,
-          missingSource: Boolean((selection.classResourceId && !data) ||
-            (selection.subclassId && !subclass)),
-          subclassLevel,
-          spellcasting,
-        };
-      }),
-    [character.classes, classOptions, subclassOptions],
-  );
-  const startingSaves = classSummary[0]?.data?.savingThrows ?? [];
   const effectiveSaveAdjustment = (key: AbilityKey): RollAdjustment => {
     const stored = character.saves[key];
-    if (!stored.proficiencyOverride && !stored.proficiency && startingSaves.includes(key))
+    if (!stored.proficiencyOverride && !stored.proficiency && saves.has(key))
       return { ...stored, proficiency: 1 };
     return stored;
   };
   const saveValue = (ability: AbilityKey) =>
-    safeRoll(abilityMod(ability), effectiveSaveAdjustment(ability));
-  // Re-enable grants as soon as a dependency comes back. A missing book is not
-  // a level change: keep unresolved spells and their remaining uses intact.
-  useEffect(() => {
-    const updates = new Map<string, SpellSource>();
-    for (const { selection, resource, data, subclass, missingSource } of classSummary) {
-      if (missingSource || !resource) continue;
-      const source = character.spellSources.find(s => s.id === "auto-class-" + selection.id);
-      if (!source) continue;
-      const grants = classSpellGrants(selection.level, resource, data, subclass, spellOptions);
-      if (!grants.entries.length && !source.spells.some(spell => spell.grantedBy)) continue;
-      const copy = structuredClone(source);
-      if (reconcileGrantedSpells(copy, "subclass-spells-" + selection.id, grants.entries, !grants.complete))
-        updates.set(source.id, copy);
-    }
-    if (updates.size) setCharacter(current => current.spellSources !== character.spellSources ? current : {
-      ...current, spellSources: current.spellSources.map(source => updates.get(source.id) ?? source),
-    });
-  }, [character.spellSources, classSummary, spellOptions]);
-
+    safeRoll(abilityMod(ability) + equipmentStats.savingThrows, effectiveSaveAdjustment(ability));
   const counterContext: CounterRuleContext = useMemo(
     () => ({
       abilityModifiers: Object.fromEntries(
         abilityMeta.map(({ key }) => [key, modifier(scores[key])]),
       ) as CounterRuleContext["abilityModifiers"],
       proficiencyBonus: proficiency,
+      attunementCount: equipmentStats.attunementCount,
       characterLevel: totalLevel,
       classLevels: classSummary.reduce<Record<string, number>>((levels, summary) => {
         if (summary.data?.classKey)
@@ -797,21 +729,26 @@ function App({ initial }: { initial: SheetState }) {
         return levels;
       }, {}),
     }),
-    [scores, classSummary, proficiency, totalLevel],
+    [scores, classSummary, proficiency, totalLevel, equipmentStats.attunementCount],
   );
-  const originWeapons = [
-    ...(selectedRaceData?.weaponProficiencies ?? []),
-    ...(selectedSubrace?.weaponProficiencies ?? []),
-  ];
+  const { choices: spellChoices, changes: spellChanges } = useMemo(
+    () => spellSourcesFor(character, benefits, spellOptions, counterContext),
+    [character, benefits, spellOptions, counterContext],
+  );
+  useEffect(() => {
+    if (spellChanges) setCharacter(current => current.spellSources !== character.spellSources ? current
+      : { ...current, ...spellChanges });
+  }, [character.spellSources, spellChanges]);
+
   const weaponAttacks = derivedWeaponAttacks(character, counterContext, classSummary.map(c => c.data?.classKey), originWeapons);
-  const weightSummary = inventoryWeightSummary(character, selectedRaceData?.powerfulBuild === true);
+  const weightSummary = inventoryWeightSummary(character, selectedRaceData?.powerfulBuild === true || selectedSubrace?.powerfulBuild === true);
   const ledgerTotals = ledgerSummary(character.ledger);
   const spellDcCandidates = character.spellSources.map(
     (source) =>
       8 +
       proficiency +
       abilityMod(source.ability) +
-      safeBonus(source.dcAdjustment, formulaVariables),
+      equipmentStats.spellSaveDCs + safeBonus(source.dcAdjustment, formulaVariables),
   );
   const diceExportInput: DiceExportInput = {
     name: character.identity.name,
@@ -820,7 +757,7 @@ function App({ initial }: { initial: SheetState }) {
     saveProficient: Object.fromEntries(
       abilityMeta.map(({ key }) => [key, effectiveSaveAdjustment(key).proficiency > 0]),
     ) as DiceExportInput["saveProficient"],
-    hpCurrent: character.combat.hp.current,
+    hpCurrent: Math.min(maxHp, character.combat.hp.current),
     hpMax: equipmentStats.maxHp,
     hpTemporary: character.combat.hp.temporary,
     proficiencyBonus: proficiency,
@@ -853,81 +790,15 @@ function App({ initial }: { initial: SheetState }) {
       notify("复制失败，请展开“查看导出内容”手动复制");
     }
   };
-  const { counters, activeCounters } = useMemo(() => {
-    const existing = new Map(character.counters.map(counter => [counter.id, counter]));
-    const counters = character.counters.filter(counter => !counter.sourceRef?.startsWith("auto-counter:"));
-    const activeCounters = [...counters];
-    const addFeatureCounters = (
-      legacyScope: string,
-      resource: (string | undefined)[],
-      source: string,
-      features: Parameters<typeof countersGrantedByFeatures>[2] | undefined,
-      availableLevel: number,
-    ) => {
-      const scope = JSON.stringify([legacyScope, ...resource]);
-      const prefix = "auto-counter:" + scope + ":";
-      const legacyPrefix = "auto-counter:" + legacyScope + ":";
-      // A missing book pauses its selected grants. Keep the snapshot in the
-      // archive, but neither spend nor refresh it until the book returns.
-      if (!features) {
-        counters.push(...character.counters.filter(counter =>
-          counter.sourceRef?.startsWith(prefix) || counter.sourceRef?.startsWith(legacyPrefix)));
-        return;
-      }
-      for (const counter of countersGrantedByFeatures(scope, source, features, availableLevel, counterContext)) {
-        const saved = existing.get(counter.id) ?? existing.get(legacyPrefix + counter.id.slice(prefix.length));
-        if (saved) counter.current = saved.current;
-        counters.push(counter);
-        activeCounters.push(counter);
-      }
-    };
-    const { raceResourceId, racePackId, subraceId } = character.origin;
-    if (raceResourceId)
-      addFeatureCounters(
-        "race",
-        [racePackId, raceResourceId],
-        selectedRace?.name || "种族",
-        selectedRaceData?.features,
-        totalLevel,
-      );
-    if (subraceId)
-      addFeatureCounters(
-        `subrace:${subraceId}`,
-        [racePackId, raceResourceId],
-        selectedSubrace?.name || "亚种",
-        selectedSubrace?.features,
-        totalLevel,
-      );
-    for (const summary of classSummary) {
-      const { classResourceId, subclassId } = summary.selection;
-      const classPackId = summary.selection.classPackId ?? summary.resource?.packId;
-      const subclassPackId = summary.selection.subclassPackId ?? summary.subclass?.packId;
-      if (classResourceId)
-        addFeatureCounters(
-          `class:${summary.selection.id}`,
-          [classPackId, classResourceId],
-          summary.resource?.name || "职业",
-          summary.data?.features,
-          summary.selection.level,
-        );
-      if (subclassId)
-        addFeatureCounters(
-          `subclass:${summary.selection.id}:${subclassId}`,
-          [subclassPackId, classPackId, classResourceId],
-          summary.subclass?.name || "子职",
-          summary.subclass?.features,
-          summary.selection.level,
-        );
-    }
-    return { counters, activeCounters };
-  }, [character.counters, character.origin, classSummary, counterContext, selectedRace, selectedRaceData, selectedSubrace, totalLevel]);
+  const { counters, activeCounters, inactiveCounters } = useMemo(
+    () => featureCounters(character, benefits, counterContext), [character, benefits, counterContext]);
   useEffect(() => {
-    if (JSON.stringify(counters) === JSON.stringify(character.counters)) return;
-    setCharacter((current) => {
-      if (current.counters !== character.counters) return current;
-      return { ...current, counters, updatedAt: new Date().toISOString() };
+    if (JSON.stringify(counters) === JSON.stringify(character.counters) &&
+        JSON.stringify(inactiveCounters) === JSON.stringify(character.inactiveCounters ?? [])) return;
+    setCharacter(current => current.counters !== character.counters ? current : {
+      ...current, counters, inactiveCounters, updatedAt: new Date().toISOString(),
     });
-  }, [counters, character.counters]);
+  }, [counters, inactiveCounters, character.counters, character.inactiveCounters]);
   const hasDawnRecovery =
     activeCounters.some((counter) =>
       counter.recoveries.some((recovery) => recovery.trigger === "dawn"),
@@ -952,7 +823,7 @@ function App({ initial }: { initial: SheetState }) {
     .filter(Boolean)
     .join(" / ");
   const raceGrantedFeatures: SheetEntry[] = [
-    ...(selectedRaceData?.features || [])
+    ...(raceFeatures || [])
       .filter(feature => feature.level <= totalLevel &&
         !(isLegacyChoice(selectedRace, character.ruleset) && feature.abilityScoreIncrease))
       .map((feature) => ({
@@ -987,17 +858,9 @@ function App({ initial }: { initial: SheetState }) {
         },
       ]
     : [];
-  const backgroundFeatEntries = useMemo<SheetEntry[]>(() => {
+  const backgroundFeatEntries = useMemo<CharacterData["feats"]>(() => {
     if (!backgroundGrants?.featName || !selectedBackground) return [];
-    const featResource = resourcesByTypeForRuleset(
-      packs,
-      "feat",
-      resourceRuleset(selectedBackground) ?? character.ruleset,
-    ).find(
-      (entry) =>
-        entry.name === backgroundGrants.featName ||
-        entry.name.startsWith(backgroundGrants.featName),
-    );
+    const featResource = backgroundFeat;
     return [
       {
         id: `background-feat-${selectedBackground.id}`,
@@ -1007,10 +870,13 @@ function App({ initial }: { initial: SheetState }) {
           "背景授予的起源专长；书库中未找到同名专长资源，详见背景描述。",
         source: `${selectedBackground.name} · 背景`,
         resourceId: featResource?.id,
+        resourcePackId: featResource?.packId,
+        category: featResource ? resourceFeatCategory(featResource) : "起源专长",
+        prerequisiteLevel: 0,
         sortLevel: 0,
       },
     ];
-  }, [backgroundGrants?.featName, selectedBackground, packs, character.ruleset]);
+  }, [backgroundGrants?.featName, selectedBackground, backgroundFeat]);
   const classGrantedFeatures = (selectionId: string) => {
     const summary = classSummary.find(
       ({ selection }) => selection.id === selectionId,
@@ -1091,12 +957,19 @@ function App({ initial }: { initial: SheetState }) {
   const updateClassSelection = (
     selectionId: string,
     patch: Partial<
-      Pick<ClassSelection, "classResourceId" | "classPackId" | "level" | "subclassId" | "subclassPackId">
+      Pick<ClassSelection, "classResourceId" | "classPackId" | "level" | "subclassId" | "subclassPackId" | "terrain">
     >,
   ) => {
     const previous = classSummary.find(row => row.selection.id === selectionId);
     if (!previous) return;
+    if (patch.classResourceId) {
+      const next = classResourceData(findResource(classOptions, patch.classResourceId, patch.classPackId));
+      if (next && classSummary.some(row => row !== previous && row.data?.classKey === next.classKey))
+        return notify("同一职业不能重复兼职，请直接提升已有职业等级");
+    }
     if (patch.level !== undefined) {
+      if (patch.level > previous.selection.level && totalLevel + patch.level - previous.selection.level > 20)
+        return notify("职业总等级不能超过 20 级");
       if (!validClassLevel(patch.level) || previous.missingSource) return;
       if (patch.level < previous.selection.level && !window.confirm(
         "降低等级可能移除子职、法术和已记录的生命骰。确认降低等级？",
@@ -1151,6 +1024,9 @@ function App({ initial }: { initial: SheetState }) {
         selection.subclassId = "";
         delete selection.subclassPackId;
       }
+      if (patch.subclassId !== undefined || patch.classResourceId !== undefined || !selection.subclassId)
+        delete selection.terrain;
+      else if (patch.terrain !== undefined) selection.terrain = patch.terrain || undefined;
       const className = resource?.name || (!selection.classResourceId && selection.customClassName) || "职业";
       let pool = draft.combat.hitDicePools.find(
         (entry) => entry.sourceId === selection.id,
@@ -1167,74 +1043,48 @@ function App({ initial }: { initial: SheetState }) {
         };
         draft.combat.hitDicePools.push(pool);
       }
-      const oldCount = pool.count;
+      resizeHitDice(pool, selection.level);
       pool.sourceName = className;
       pool.die = data?.hitDie || pool.die || 8;
-      pool.count = selection.level;
-      pool.remaining = Math.min(
-        selection.level,
-        pool.remaining + Math.max(0, selection.level - oldCount),
-      );
       pool.rolls = hitDieRolls(pool.die, pool.count, draft.combat.hitDicePools[0] === pool, pool.rolls);
 
-      const availableSubclasses = effectiveSubclassesForClass(resource, subclassOptions);
+      const availableSubclasses = resource ? options.subclasses.get(resource) ?? [] : [];
       const subclass = findResource(availableSubclasses, selection.subclassId, selection.subclassPackId);
       const spellcasting = spellcastingFeatureForClass(
         data,
         subclass,
         selection.level,
       );
-      const sourceId = `auto-class-${selection.id}`;
       for (const saved of selection.storedCasting ?? []) {
         saved.classPackId ??= findResource(classOptions, saved.classResourceId)?.packId;
       }
       const existing = switchCastingSource(draft, selection, previousClass, !!spellcasting, previousPack);
       if (spellcasting) {
-        const source: SpellSource = existing ?? {
-          id: sourceId,
-          sourceRef: selection.id,
-          name: resource?.name || "职业施法",
-          kind: spellcasting.mode === "pact" ? "pact" : "spellcasting",
-          ability: spellcasting.ability,
-          casterLevelMode: spellcasting.mode,
-          casterLevel: selection.level,
-          dcAdjustment: { bonus: 0, formula: "" },
-          attackAdjustment: { bonus: 0, formula: "" },
-          spells: [],
-          pactSlotsCurrent: pactSlotProgression(selection.level).max,
-        };
+        const defaults = newClassSource(selection, spellcasting,
+          `${resource?.name || "职业"}${data?.spellbook ? " · 法术书" : subclass ? ` · ${subclass.name}` : ""}`);
+        const source = existing ?? defaults;
         const wasPactSource = source.kind === "pact";
         const previousPactMaximum = wasPactSource
           ? pactSlotProgression(source.casterLevel).max
           : 0;
-        const pactSlotsWereFull =
-          wasPactSource && source.pactSlotsCurrent >= previousPactMaximum;
-        source.name = `${resource?.name || "职业"}${data?.spellbook ? " · 法术书" : subclass ? ` · ${subclass.name}` : ""}`;
-        source.kind = spellcasting.mode === "pact" ? "pact" : "spellcasting";
+        source.name = defaults.name;
+        source.kind = defaults.kind;
         source.casterLevelMode = spellcasting.mode;
         source.casterLevel = selection.level;
         if (!replacing && source.ability === previous.spellcasting?.ability)
           source.ability = spellcasting.ability;
-        if (source.kind === "pact") {
-          const nextPactMaximum = pactSlotProgression(source.casterLevel).max;
-          source.pactSlotsCurrent =
-            !wasPactSource || pactSlotsWereFull
-              ? nextPactMaximum
-              : Math.min(source.pactSlotsCurrent, nextPactMaximum);
-        } else {
-          source.pactSlotsCurrent = 0;
-        }
-        const grants = classSpellGrants(selection.level, resource, data, subclass, spellOptions);
-        reconcileGrantedSpells(source, "subclass-spells-" + selection.id, grants.entries);
+        reconcilePactSlots(source, previousPactMaximum);
+        const grants = classSourceOptions({ selection, resource, data, subclass }, source, spellOptions, counterContext);
+        if (grants) syncClassSpells(source, grants, patch.level !== undefined && patch.level > previous.selection.level);
         if (!existing) draft.spellSources.push(source);
       }
-      const sourceChanged = replacing || !!oldCasting !== !!spellcasting;
-      reconcileSharedSlotCurrents(draft, previousSharedMaximums, sourceChanged);
-      reconcileSpellPointCurrent(draft, previousSpellPointMax, sourceChanged);
+      reconcileSharedSlotCurrents(draft, previousSharedMaximums);
+      reconcileSpellPointCurrent(draft, previousSpellPointMax);
     });
   };
 
   const addClassSelection = () => {
+    if (totalLevel >= 20) return notify("职业总等级不能超过 20 级");
     const selectionId = createId("class-selection");
     mutateClasses((draft) => {
       draft.classes.push({
@@ -1301,6 +1151,7 @@ function App({ initial }: { initial: SheetState }) {
     setShowHpModal,
     setShowSpellSourceModal,
     setPendingSpellSourceId,
+    spellChoices,
     setPendingFeatureSectionRef,
     setPendingItemCategory,
     setPendingFeatCategory,
@@ -1348,6 +1199,7 @@ function App({ initial }: { initial: SheetState }) {
     selectedBackground,
     backgroundGrants,
     backgroundGrantedSkills,
+    raceGrantedSkills,
     classSummary,
     raceDisplay,
     classDisplay,
@@ -1427,7 +1279,7 @@ function App({ initial }: { initial: SheetState }) {
       )!;
       title = `${ability.label}属性检定`;
       baseLabel = `${ability.abbr} 调整值`;
-      baseValue = abilityMod(ability.key);
+      baseValue = abilityMod(ability.key) + equipmentStats.abilityChecks;
       allowProficiency = true;
       adjustment = character.checks[ability.key];
     } else if (target.kind === "save") {
@@ -1435,8 +1287,8 @@ function App({ initial }: { initial: SheetState }) {
         (item) => item.key === (targetKey as AbilityKey),
       )!;
       title = `${ability.label}豁免检定`;
-      baseLabel = `${ability.abbr} 调整值`;
-      baseValue = abilityMod(ability.key);
+      baseLabel = `${ability.abbr} 调整值` + (equipmentStats.savingThrows ? `（含装备 ${equipmentStats.savingThrows}）` : "");
+      baseValue = abilityMod(ability.key) + equipmentStats.savingThrows;
       allowProficiency = true;
       adjustment = character.saves[ability.key];
     } else {
@@ -1445,7 +1297,7 @@ function App({ initial }: { initial: SheetState }) {
       )!;
       title = `${skill.label}技能检定`;
       baseLabel = `${abilityMeta.find((item) => item.key === skill.ability)?.abbr} 调整值`;
-      baseValue = abilityMod(skill.ability);
+      baseValue = abilityMod(skill.ability) + equipmentStats.abilityChecks;
       allowProficiency = true;
       adjustment = character.skills[skill.key];
     }
@@ -1480,7 +1332,9 @@ function App({ initial }: { initial: SheetState }) {
         baseValue={baseValue}
         baseEditable={baseEditable}
         adjustment={adjustment}
-        automaticProficiency={target.kind === "save" ? Number(startingSaves.includes(target.key)) : undefined}
+        automaticProficiency={target.kind === "save" ? Number(saves.has(target.key)) : target.kind === "skill"
+          ? benefits.expertise.has(target.key) ? 2 : Number(benefits.skills.has(target.key) || backgroundGrantedSkills.has(target.key) || raceGrantedSkills.has(target.key))
+          : undefined}
         allowProficiency={allowProficiency}
         allowPbVariable={target.kind !== "proficiency"}
         variables={variables}
@@ -1506,11 +1360,18 @@ function App({ initial }: { initial: SheetState }) {
     if (modalType === "spell" && pendingSpellSource && spellStats) {
       const ids = new Set<string>();
       let remaining = (spellStats.preparedLimit ?? Infinity) - spellStats.preparedCount;
+      const checked = [...pendingSpellSource.spells];
+      let rejected = 0;
       const additions = entries.flatMap(entry => {
         const key = resourceOptionKey(entry);
         if (ids.has(key) || pendingSpellSource.spells.some(spell => matchesSpell(spell, entry))) return [];
+        if (pendingClassContext && !allowsSchool(pendingClassContext.subclass, pendingClassContext.selection.level, entry, checked, spellOptions)) {
+          rejected++;
+          return [];
+        }
         ids.add(key);
         const spell = spellEntryFromResource(entry);
+        checked.push(spell);
         if (spell.level > 0 && (spellStats.knownOnly || (prepare && remaining > 0))) {
           spell.prepared = true;
           remaining--;
@@ -1528,7 +1389,8 @@ function App({ initial }: { initial: SheetState }) {
         if (prepared) summary.push("已准备 " + prepared + " 道");
         if (prepared < leveled.length) summary.push("仅收录 " + (leveled.length - prepared) + " 道");
       }
-      if (additions.length < entries.length) summary.push("已跳过重复项");
+      if (rejected) summary.push("学派外名额不足，跳过 " + rejected + " 项");
+      if (additions.length + rejected < entries.length) summary.push("已跳过重复项");
       notify(summary.join(" · "));
     } else {
       mutate(draft => entries.forEach(entry => addEntry(draft, entry)));
@@ -1537,17 +1399,26 @@ function App({ initial }: { initial: SheetState }) {
     closeEntryModal();
   };
   const spellClassNames = new Set<string>();
+  const leveledLists = new Set<string>();
   const expandedIds = new Set<string>();
   if (pendingClassContext) {
     const { selection, resource, data, subclass, spellcasting } = pendingClassContext;
     if (spellcasting?.spellListClassNames?.length)
       spellcasting.spellListClassNames.forEach(name => spellClassNames.add(name));
     else if (resource) spellClassNames.add(resource.name);
-    for (const expansion of data?.spellListExpansion || [])
+    for (const expansion of [...(data?.spellListExpansion ?? []), ...(subclass?.spellListExpansion ?? [])])
       if (expansion.level <= selection.level)
-        expansion.classNames.forEach(name => spellClassNames.add(name));
+        expansion.classNames.forEach(name => (expansion.leveledOnly ? leveledLists : spellClassNames).add(name));
+    if (resource && spellcasting && spellcasting.mode !== "none") {
+      for (const origin of [selectedRace, selectedBackground, ...benefits.activeFeats]) {
+        if (!origin) continue;
+        for (const { resource: spell } of originSpellOptions(origin, resource, spellOptions))
+          expandedIds.add(resourceOptionKey(spell));
+      }
+    }
     if (subclass) {
-      const active = subclass.expandedSpells.filter(definition => definition.level <= selection.level);
+      const active = subclass.expandedSpells.filter(definition => definition.level <= selection.level &&
+        (!definition.terrain || definition.terrain === selection.terrain));
       for (const spell of resolveExpandedSpellResources(active, subclass, resource, spellOptions)) {
         if (subclass.adapted && !spell.definition.alwaysPrepared)
           expandedIds.add(resourceOptionKey(spell.referenced));
@@ -1590,7 +1461,8 @@ function App({ initial }: { initial: SheetState }) {
     if (modalType === "feature") {
       const parentId = resourceParentId(entry);
       if (pendingFeatureSectionRef === "race")
-        return [selectedRace?.id, selectedSubrace?.id]
+        return resourceSortLevel(entry) <= totalLevel && entry.packId === selectedRace?.packId &&
+          !selectedSubrace?.replacesFeatures?.includes(entry.id) && [selectedRace?.id, selectedSubrace?.id]
           .filter(Boolean)
           .includes(parentId);
       if (pendingFeatureSectionRef === "other")
@@ -1598,7 +1470,7 @@ function App({ initial }: { initial: SheetState }) {
       const context = classSummary.find(
         ({ selection }) => selection.id === pendingFeatureSectionRef,
       );
-      return [context?.resource?.id, context?.subclass?.id]
+      return resourceSortLevel(entry) <= (context?.selection.level ?? 0) && [context?.resource?.id, context?.subclass?.id]
         .filter(Boolean)
         .includes(parentId);
     }
@@ -1626,10 +1498,11 @@ function App({ initial }: { initial: SheetState }) {
       const spellLevel = Number(entry.data?.level || 0);
       return (
         spellLevel <= maximumSpellLevel(pendingSpellSource) &&
+        allowsSchool(pendingClassContext.subclass, pendingClassContext.selection.level, entry, pendingSpellSource.spells, spellOptions) &&
         (expandedIds.has(resourceOptionKey(entry)) ||
           (matchesCharacterRuleset &&
             resourceSpellClasses(entry).some((className) =>
-              spellClassNames.has(className) ||
+              spellClassNames.has(className) || (spellLevel > 0 && leveledLists.has(className)) ||
               (legacy && className === "邪术师" && spellClassNames.has("魔契师")),
             )))
       );
@@ -1834,7 +1707,8 @@ function App({ initial }: { initial: SheetState }) {
       {showHpModal && (
         <HpCalculationModal
           character={character}
-          equipmentBonus={equipmentStats.maxHp - calculateMaxHp(character)}
+          featureBonuses={benefits.hp}
+          equipmentBonus={equipmentStats.maxHp - calculateMaxHp(character) - benefits.featureHp}
           onClose={() => setShowHpModal(false)}
           onSave={(hp, pools) => {
             mutate((draft) => {
